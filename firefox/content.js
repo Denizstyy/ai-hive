@@ -28,7 +28,7 @@
       const marker=role+'|'+text;if(node.dataset.hiveSent===marker)continue;
       if(node.dataset.hiveCandidate!==marker){node.dataset.hiveCandidate=marker;continue}
       node.dataset.hiveSent=marker;
-      const event_id=site+'-'+role+'-'+hashText(text);
+      const event_id=site+'-'+role+'-'+crypto.randomUUID();
       if(role==='user'){turnId=crypto.randomUUID();sessionStorage.setItem(turnKey,turnId)}
       post('/api/response',{id,site,role,text,event_id,turn_id:turnId});
     }
@@ -61,6 +61,7 @@
     try{
       const r=await request('/api/poll',{}, {id});
       for(const m of (r.messages||[])){
+        if(m.turn_id){turnId=m.turn_id;sessionStorage.setItem(turnKey,turnId)}
         const el=composer();if(!el)continue;
         fill(el,m.text);
         await new Promise(res=>setTimeout(res,500));
