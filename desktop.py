@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """AI HIVE native Linux desktop client."""
 import json, urllib.request, tkinter as tk
-from tkinter import messagebox, filedialog
+from tkinter import messagebox, filedialog, simpledialog
 from datetime import datetime
 
 BASE='http://127.0.0.1:8765'
@@ -100,7 +100,8 @@ class HiveApp:
                     command=self.save_selected).pack(side='left')
                 self.label(row,a.get('label',a['site']),9,TEXT,True).pack(side='left',padx=4)
                 self.label(row,a.get('role','Genel'),7,MUTED).pack(side='left',padx=3)
-                self.label(row,a.get('status','disconnected').upper(),7,color,True).pack(side='right')
+                tk.Button(row,text='DÜZENLE',command=lambda agent=a:self.edit_agent(agent),bg=PANEL2,fg=BLUE,relief='flat',font=('DejaVu Sans',7)).pack(side='right',padx=(4,0))
+                self.label(row,a.get('status','disconnected').upper(),7,color,True).pack(side='right',padx=3)
             if d['history']!=self.last_history:
                 self.last_history=d['history'][:];self.feed.config(state='normal');self.feed.delete('1.0','end')
                 for m in d['history']:
@@ -111,6 +112,15 @@ class HiveApp:
                 self.feed.see('end');self.feed.config(state='disabled')
         except Exception:self.status.config(text='● BRIDGE BAĞLANTISI YOK',fg='#ff9c9c')
         self.root.after(1800,self.refresh)
+    def edit_agent(self,agent):
+        label=simpledialog.askstring('AI HIVE','Oturum etiketi:',initialvalue=agent.get('label',agent['site']),parent=self.root)
+        if label is None:return
+        role=simpledialog.askstring('AI HIVE','Görev / rol:',initialvalue=agent.get('role','Genel'),parent=self.root)
+        if role is None:return
+        try:
+            api('/api/agent/profile',{'id':agent['id'],'label':label,'role':role})
+            self.refresh()
+        except Exception as e:messagebox.showerror('AI HIVE',str(e))
     def save_selected(self):
         try:api('/api/settings',{'selected':[k for k,v in self.agent_vars.items() if v.get()]})
         except Exception:pass
