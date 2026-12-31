@@ -40,14 +40,19 @@ class Handler(BaseHTTPRequestHandler):
    with lock:agents[aid]={'site':site,'last_seen':time.time(),'last_forward':0};queues.setdefault(aid,deque())
    return self.send(200,{'id':aid})
   if p=='/api/response':
-   aid=str(d.get('id',''));site=str(d.get('site','AI'))[:80];txt=str(d.get('text','')).strip()[:12000]
+   aid=str(d.get('id',''));site=str(d.get('site','AI'))[:80];role=str(d.get('role','assistant'))[:20];txt=str(d.get('text','')).strip()[:12000]
+   if role not in ('user','assistant','activity'):role='assistant'
    if not txt:return self.send(400,{'error':'empty'})
+   event_id=str(d.get('event_id') or '')
    with lock:
     if aid in agents:agents[aid]['last_seen']=time.time()
-    history.append({'site':site,'text':txt,'time':time.time()})
+    if event_id and any(x.get('event_id')==event_id for x in history):return self.send(200,{'ok':True,'duplicate':True})
+    item={'event_id':event_id or str(uuid.uuid4()),'site':site,'role':role,'text':txt,'time':time.time()}
+    history.append(item)
     now=time.time()
-    if settings['enabled'] and settings['auto_send'] and aid in agents and now-agents[aid]['last_forward']>=12:
-     agents[aid]['last_forward']=now;packet={'from':site,'text':f'[AI HIVE | {site} yanıtı]\nBunu bağlam olarak değerlendir.\n\n{txt}'}
+    if settings['enabled'] and settings['auto_send'] and aid in agents and now-agents[aid]['last_forward']>=2:
+     agents[aid]['last_forward']=now
+     packet={'event_id':item['event_id'],'from':site,'role':role,'text':f'[AI HIVE | {site} | {"KULLANICI" if role=="user" else "ASİSTAN" if role=="assistant" else "ETKİNLİK"}]\nBunu ortak konuşma bağlamı olarak değerlendir. Önceki mesajları da dikkate al.\n\n{txt}'}
      for other in agents:
       if other!=aid:
        q=queues.setdefault(other,deque())
