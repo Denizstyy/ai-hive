@@ -19,7 +19,7 @@ class HiveApp:
         tk.Label(top,text='◈',font=('DejaVu Sans',30),fg=BLUE,bg=BG).pack(side='left')
         brand=tk.Frame(top,bg=BG);brand.pack(side='left',padx=10)
         self.label(brand,'AI HIVE',23,TEXT,True).pack(anchor='w')
-        self.label(brand,'MULTI-AI DESKTOP COMMAND CENTER · v1.2.0',8,MUTED,True).pack(anchor='w')
+        self.label(brand,'MULTI-AI DESKTOP COMMAND CENTER · v1.3.0',8,MUTED,True).pack(anchor='w')
         self.status=tk.Label(top,text='● BAĞLANIYOR',bg='#142337',fg=BLUE,font=('DejaVu Sans',9,'bold'),padx=14,pady=8);self.status.pack(side='right')
         body=tk.Frame(self.root,bg=BG);body.pack(fill='both',expand=True,padx=28,pady=8)
         left=tk.Frame(body,bg=BG,width=300);left.pack(side='left',fill='y');left.pack_propagate(False)
