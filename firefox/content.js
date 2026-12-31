@@ -4,26 +4,46 @@
   const key = 'ai-hive-id-' + site;
   let id = sessionStorage.getItem(key) || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
   sessionStorage.setItem(key,id);
-  let lastText = '', lastSentAt = 0, busy = false;
+  let busy = false;
   const request = (path,data={},query={}) => browser.runtime.sendMessage({type:'AI_HIVE_REQUEST',path,data,query});
   const post = async (path,data) => {
     try { return await request(path,data); }
     catch(e) { console.error('[AI HIVE] Bridge bağlantı hatası:',path,e); return null; }
   };
   const register = () => post('/api/register',{id,site});
-  const responseNodes = () => {
-    if(site==='ChatGPT') return [...document.querySelectorAll('[data-message-author-role="assistant"]')];
-    if(site==='Claude') return [...document.querySelectorAll('[data-testid="chat-message-content"]')].filter(x=>x.innerText?.trim());
-    if(site==='Gemini') return [...document.querySelectorAll('message-content')];
-    if(site==='Perplexity') return [...document.querySelectorAll('[data-testid="answer"]')];
+
+  function nodesFor(role) {
+    if(site==='ChatGPT') return [...document.querySelectorAll('[data-message-author-role="'+(role==='user'?'user':'assistant')+'"]')];
+    if(site==='Claude') return role==='user'
+      ? [...document.querySelectorAll('[data-testid="user-message"], [data-testid="chat-message"][data-message-author="human"]')]
+      : [...document.querySelectorAll('[data-testid="chat-message-content"]')];
+    if(site==='Gemini') return role==='user'
+      ? [...document.querySelectorAll('user-query, .query-text, [data-test-id="user-query"]')]
+      : [...document.querySelectorAll('message-content')];
+    if(site==='Perplexity') return role==='user'
+      ? [...document.querySelectorAll('[data-testid="query"], [data-testid="user-query"]')]
+      : [...document.querySelectorAll('[data-testid="answer"]')];
     return [];
-  };
-  function scan(){
-    const nodes=responseNodes(); if(!nodes.length)return;
-    const node=nodes[nodes.length-1]; const text=(node.innerText||'').trim();
-    if(text.length<35 || text===lastText || Date.now()-lastSentAt<2500)return;
-    if(node.dataset.hiveCandidate!==text){node.dataset.hiveCandidate=text;return;}
-    lastText=text;lastSentAt=Date.now();post('/api/response',{id,site,text});
+  }
+
+  function scan() {
+    for (const role of ['user','assistant']) {
+      const nodes=nodesFor(role).slice(-5);
+      for (const node of nodes) {
+        const text=(node.innerText||'').trim();
+        if(text.length<2 || text.startsWith('[AI HIVE |')) continue;
+        const marker=role+'|'+text;
+        if(node.dataset.hiveSent===marker) continue;
+        if(node.dataset.hiveCandidate!==marker){node.dataset.hiveCandidate=marker;continue;}
+        node.dataset.hiveSent=marker;
+        post('/api/response',{id,site,role,text,event_id:site+'-'+role+'-'+hashText(text)});
+      }
+    }
+  }
+  function hashText(s) {
+    let h=2166136261;
+    for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}
+    return (h>>>0).toString(16);
   }
   function composer(){
     if(site==='ChatGPT')return document.querySelector('#prompt-textarea');
@@ -39,10 +59,12 @@
   function fill(el,value){
     el.focus();
     if(el.tagName==='TEXTAREA'||el.tagName==='INPUT'){
-      const setter=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')?.set; if(setter)setter.call(el,value);else el.value=value;
+      const setter=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')?.set;
+      if(setter)setter.call(el,value);else el.value=value;
       el.dispatchEvent(new Event('input',{bubbles:true}));
     }else{
-      el.replaceChildren(); const p=document.createElement('p');p.textContent=value;el.appendChild(p);el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:value}));
+      el.replaceChildren();const p=document.createElement('p');p.textContent=value;el.appendChild(p);
+      el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:value}));
     }
   }
   async function poll(){
@@ -58,6 +80,6 @@
     }catch(e){console.error('[AI HIVE] Poll hatası:',e);}
     finally{busy=false;}
   }
-  register();setInterval(register,5000);setInterval(scan,1800);setInterval(poll,1600);
-  console.info('[AI HIVE] Connector active for',site);
+  register();setInterval(register,5000);setInterval(scan,1400);setInterval(poll,1600);
+  console.info('[AI HIVE] Connector active for',site,'— user prompts + AI replies');
 })();
