@@ -1,6 +1,6 @@
-# AI HIVE — Linux Desktop 1.2.0
+# AI HIVE — Linux Desktop 1.3.0
 
-AI HIVE, Firefox'ta açık ChatGPT, Claude, Gemini ve Perplexity sohbetlerinin sayfada görünen yanıtlarını yerel Linux masaüstü uygulamasında bir araya getirir. İsteğe bağlı otomatik aktarım, bir AI yanıtını diğer açık AI sekmelerine bağlam olarak iletir.
+AI HIVE, Firefox'ta açık ChatGPT, Claude, Gemini ve Perplexity sohbetlerinin sayfada görünen yanıtlarını yerel Linux masaüstü uygulamasında bir araya getirir. Ortak canlı akış, kullanıcı mesajlarını ve AI yanıtlarını aynı zaman çizelgesinde gösterir. Otomatik paylaşım açıkken her yeni mesaj diğer açık AI sekmelerine bağlam olarak iletilir; böylece birbirlerinin yazdıklarını takip edebilirler.
 
 ## API anahtarı gerektirmez
 
@@ -29,7 +29,7 @@ Firefox'ta `about:debugging#/runtime/this-firefox` → Load Temporary Add-on… 
 
 - Şifre, cookie, oturum tokenı veya tarayıcı profili okunmaz.
 - İçerik üçüncü taraf AI HIVE sunucusuna gönderilmez; köprü yalnızca loopback üzerinde dinler.
-- Yanıtlar DOM'da görünen metinden alınır. Sitelerin arayüzü değişirse seçiciler güncellenmelidir.
+- Kullanıcı mesajları ve AI yanıtları, desteklenen sayfalarda DOM'da görünen metinden alınır. Sitelerin arayüzü değişirse seçiciler güncellenmelidir.
 - Otomatik gönderim ayarı açıkken metin diğer açık AI sekmelerine gönderilir. İstenmeyen gönderimleri önlemek için bu ayarı kapatabilirsin.
 - Bu proje AI servislerinin resmi entegrasyonu değildir; web arayüzü değişiklikleri nedeniyle her zaman çalışması garanti edilmez.
 
