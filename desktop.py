@@ -13,7 +13,7 @@ def api(path,data=None,timeout=3):
 class HiveApp:
     def __init__(self,root):
         self.root=root;root.title('AI HIVE');root.geometry('1180x800');root.minsize(940,650)
-        root.configure(bg=BG);self.last_history=[];self.agent_vars={};self._build();self.refresh()
+        root.configure(bg=BG);self.last_history=[];self.agent_vars={};self._build();self.refresh();root.after(2500,self.check_updates)
         root.protocol('WM_DELETE_WINDOW',root.destroy)
     def label(self,p,t,s=10,c=TEXT,b=False,**kw):
         return tk.Label(p,text=t,bg=p['bg'],fg=c,font=('DejaVu Sans',s,'bold' if b else 'normal'),**kw)
@@ -169,7 +169,7 @@ class HiveApp:
                 self.root.after(0,self.root.destroy)
             except Exception as e:
                 def failed():
-                    self.update_info.config(text=f'Güncelleme başarısız: {e}',fg='#ff9c9c')
+                    self.update_info.config(text=f'Güncelleme başarısız: {str(e)}',fg='#ff9c9c')
                     self.update_button.config(text='TEKRAR DENE',state='normal',command=self.check_updates)
                 self.root.after(0,failed)
         threading.Thread(target=worker,daemon=True).start()
