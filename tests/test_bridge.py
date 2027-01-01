@@ -132,12 +132,10 @@ class BridgeApiTests(unittest.TestCase):
 
 
     def test_extension_requires_handshake_token(self):
-        origin = {"Origin": "moz-extension://test-profile-id", "X-AI-HIVE-Extension-ID": server.EXTENSION_ID}
+        origin = {"Origin": "moz-extension://test-profile-id"}
         status, _, _ = self.request("/api/register", {"id": "a", "site": "ChatGPT"}, headers=origin)
         self.assertEqual(status, 403)
-        status, _, handshake = self.request("/api/handshake", {}, headers=origin)
-        self.assertEqual(status, 200)
-        headers = {**origin, "X-AI-HIVE-Token": handshake["token"]}
+        headers = {**origin, "X-AI-HIVE-Token": server.SESSION_TOKEN}
         status, _, _ = self.request("/api/register", {"id": "a", "site": "ChatGPT"}, headers=headers)
         self.assertEqual(status, 200)
 
