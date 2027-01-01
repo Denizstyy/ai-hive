@@ -9,7 +9,7 @@ BASE='http://127.0.0.1:8765'
 ROOT_DIR=os.path.dirname(os.path.abspath(__file__))
 try:
     with open(os.path.join(ROOT_DIR,'VERSION'),encoding='utf-8') as version_file: APP_VERSION=version_file.read().strip()
-except OSError: APP_VERSION='1.7.0'
+except OSError: APP_VERSION='1.8.0'
 def version_key(value):
     try:return tuple(int(part) for part in value.strip().split('.'))
     except Exception:return (0,)
@@ -74,10 +74,10 @@ class HiveApp:
                 style='Hive.TRadiobutton').pack(fill='x',padx=6)
         limits=tk.Frame(left,bg=PANEL);limits.pack(fill='x',padx=4,pady=(10,4))
         self.label(limits,'Maks. tur',8,MUTED).grid(row=0,column=0,sticky='w',padx=7)
-        self.maxturn=tk.IntVar(value=6);tk.Spinbox(limits,from_=1,to=30,width=5,textvariable=self.maxturn,
+        self.maxturn=tk.IntVar(value=6);tk.Spinbox(limits,from_=1,to=20,width=5,textvariable=self.maxturn,
             command=self.save_limits,bg=PANEL2,fg=TEXT,buttonbackground=PANEL).grid(row=0,column=1,padx=5)
         self.label(limits,'Cooldown sn',8,MUTED).grid(row=1,column=0,sticky='w',padx=7)
-        self.cooldown=tk.IntVar(value=4);tk.Spinbox(limits,from_=1,to=120,width=5,textvariable=self.cooldown,
+        self.cooldown=tk.IntVar(value=4);tk.Spinbox(limits,from_=2,to=10,width=5,textvariable=self.cooldown,
             command=self.save_limits,bg=PANEL2,fg=TEXT,buttonbackground=PANEL).grid(row=1,column=1,padx=5,pady=4)
         tk.Button(left,text='ACİL DURDUR',command=self.emergency_stop,bg='#4a2029',fg='#ffdce1',
             activebackground='#652b37',relief='flat',pady=9,font=('DejaVu Sans',9,'bold')).pack(fill='x',padx=4,pady=(8,5))
