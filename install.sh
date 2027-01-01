@@ -23,7 +23,7 @@ cat > "$HOME/.local/bin/ai-hive" <<'LAUNCHER'
 #!/usr/bin/env bash
 exec "$HOME/.local/share/ai-hive/run.sh" "$@"
 LAUNCHER
-chmod +x "$HOME/.local/bin/ai-hive" "$HOME/.local/share/ai-hive/run.sh"
+chmod +x "$HOME/.local/bin/ai-hive" "$HOME/.local/share/ai-hive/run.sh" "$HOME/.local/share/ai-hive/start-web.sh"
 sed "s|Exec=ai-hive|Exec=$HOME/.local/bin/ai-hive|" "$HOME/.local/share/ai-hive/linux/ai-hive.desktop" > "$HOME/.local/share/applications/ai-hive.desktop"
 update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
 echo "AI HIVE kuruldu. Uygulamalar menüsünden açabilir veya 'ai-hive' komutunu çalıştırabilirsin."
