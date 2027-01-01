@@ -43,6 +43,17 @@ class Handler(BaseHTTPRequestHandler):
         except Exception: return {}
     def do_GET(self):
         p = urlparse(self.path)
+        if p.path in ("/", "/index.html"):
+            try:
+                raw = (WEB_ROOT / "index.html").read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            except OSError:
+                self.send(500, {"error": "web interface missing"})
+            return
         if p.path == "/api/status":
             with lock:
                 now = time.time()
