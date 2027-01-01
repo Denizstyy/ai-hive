@@ -24,7 +24,12 @@ cat > "$HOME/.local/bin/ai-hive" <<'LAUNCHER'
 exec "$HOME/.local/share/ai-hive/run.sh" "$@"
 LAUNCHER
 chmod +x "$HOME/.local/bin/ai-hive" "$HOME/.local/share/ai-hive/run.sh" "$HOME/.local/share/ai-hive/start-web.sh"
+python3 "$HOME/.local/share/ai-hive/tools/generate_icon.py" --output "$HOME/.local/share/ai-hive/assets/icon.png"
+ICON_DIR="$HOME/.local/share/icons/hicolor/512x512/apps"
+mkdir -p "$ICON_DIR"
+cp "$HOME/.local/share/ai-hive/assets/icon.png" "$ICON_DIR/ai-hive.png"
 sed "s|Exec=ai-hive|Exec=$HOME/.local/bin/ai-hive|" "$HOME/.local/share/ai-hive/linux/ai-hive.desktop" > "$HOME/.local/share/applications/ai-hive.desktop"
+gtk-update-icon-cache -f "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
 echo "AI HIVE kuruldu. Uygulamalar menüsünden açabilir veya 'ai-hive' komutunu çalıştırabilirsin."
 echo "Firefox eklentisi: about:debugging > This Firefox > Load Temporary Add-on > firefox/manifest.json."
