@@ -29,11 +29,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def origin_allowed(self):
         origin = self.headers.get('Origin', '')
-        return not origin or (origin.startswith('moz-extension://') and self.headers.get('X-AI-HIVE-Extension-ID') == EXTENSION_ID)
+        return not origin or origin.startswith('moz-extension://')
     def authorized(self, path):
         origin = self.headers.get('Origin', '')
         if not self.origin_allowed(): return False
-        if origin.startswith('moz-extension://') and path != '/api/handshake':
+        if origin.startswith('moz-extension://'):
             return secrets.compare_digest(self.headers.get('X-AI-HIVE-Token', ''), SESSION_TOKEN)
         return True
     def send(self, code, obj):
@@ -41,7 +41,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         origin = self.headers.get("Origin", "")
-        if origin.startswith('moz-extension://') and self.headers.get('X-AI-HIVE-Extension-ID') == EXTENSION_ID:
+        if origin.startswith('moz-extension://'):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-AI-HIVE-Token, X-AI-HIVE-Extension-ID")
@@ -113,7 +113,7 @@ class Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path).path
         if not self.authorized(p): return self.send(403, {"error":"origin or token rejected"})
         if p == "/api/handshake":
-            if not self.headers.get('Origin', '').startswith('moz-extension://') or self.headers.get('X-AI-HIVE-Extension-ID') != EXTENSION_ID:
+            if not self.headers.get('Origin', '').startswith('moz-extension://'):
                 return self.send(403, {"error":"extension origin required"})
             return self.send(200, {"token": SESSION_TOKEN})
         if p == "/api/register":
