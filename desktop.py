@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """AI HIVE native Linux desktop client."""
-import json, urllib.request, tkinter as tk
+import json, urllib.request, tkinter as tk, threading, subprocess, sys, os
 from tkinter import messagebox, filedialog, simpledialog
 from datetime import datetime
 
@@ -51,6 +51,10 @@ class HiveApp:
         tk.Button(left,text='AYARLARI KAYDET',command=self.save_limits,bg='#1c3554',fg=TEXT,relief='flat',pady=8).pack(fill='x',padx=4,pady=6)
         tk.Button(left,text='↻ DURUMU YENİLE',command=self.refresh,bg='#1c3554',fg=TEXT,relief='flat',pady=8).pack(fill='x',padx=4,pady=4)
         tk.Button(left,text='AKIŞI DIŞA AKTAR',command=self.export,bg='#183b36',fg=TEXT,relief='flat',pady=8).pack(fill='x',padx=4,pady=4)
+        self.update_button=tk.Button(left,text='GÜNCELLEME KONTROLÜ',command=self.check_updates,bg='#26364d',fg=TEXT,relief='flat',pady=8)
+        self.update_button.pack(fill='x',padx=4,pady=4)
+        self.update_info=self.label(left,'Sürüm: 1.4.0',8,MUTED)
+        self.update_info.pack(anchor='w',padx=8,pady=(2,8))
         feedcard=tk.Frame(right,bg=PANEL,highlightbackground=LINE,highlightthickness=1);feedcard.pack(fill='both',expand=True)
         head=tk.Frame(feedcard,bg=PANEL);head.pack(fill='x',padx=18,pady=(14,8))
         self.label(head,'ORTAK HIVE AKIŞI',11,TEXT,True).pack(side='left')
@@ -132,6 +136,43 @@ class HiveApp:
             self.prompt.delete('1.0','end')
             if result.get('recipients',0)==0:messagebox.showinfo('AI HIVE','Bu modda otomatik alıcı yok. Modu veya seçili oturumları kontrol et.')
         except Exception as e:messagebox.showerror('AI HIVE',f'Bridge bağlantısı kurulamadı.\n{e}')
+    def check_updates(self):
+        self.update_button.config(state='disabled',text='KONTROL EDİLİYOR…')
+        def worker():
+            try:
+                with urllib.request.urlopen('https://raw.githubusercontent.com/Denizstyy/ai-hive/main/VERSION',timeout=12) as r:
+                    latest=r.read().decode().strip()
+                current='1.4.0'
+                def done():
+                    if latest and latest!=current:
+                        self.update_info.config(text=f'Yeni sürüm mevcut: {latest}',fg=GREEN)
+                        self.update_button.config(text='ŞİMDİ GÜNCELLE',state='normal',command=self.apply_update)
+                    else:
+                        self.update_info.config(text=f'Güncel sürüm: {current}',fg=GREEN)
+                        self.update_button.config(text='YENİDEN KONTROL ET',state='normal',command=self.check_updates)
+                self.root.after(0,done)
+            except Exception:
+                def failed():
+                    self.update_info.config(text='Güncelleme sunucusuna ulaşılamadı',fg='#ff9c9c')
+                    self.update_button.config(text='TEKRAR DENE',state='normal',command=self.check_updates)
+                self.root.after(0,failed)
+        threading.Thread(target=worker,daemon=True).start()
+    def apply_update(self):
+        self.update_button.config(state='disabled',text='GÜNCELLENİYOR…')
+        def worker():
+            try:
+                updater=os.path.join(os.path.dirname(os.path.abspath(__file__)),'updater.py')
+                proc=subprocess.run([sys.executable,updater],capture_output=True,text=True,timeout=150)
+                result=json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
+                if proc.returncode!=0 or not result.get('updated'):
+                    raise RuntimeError(result.get('error') or 'Güncelleme uygulanamadı')
+                self.root.after(0,self.root.destroy)
+            except Exception as e:
+                def failed():
+                    self.update_info.config(text=f'Güncelleme başarısız: {e}',fg='#ff9c9c')
+                    self.update_button.config(text='TEKRAR DENE',state='normal',command=self.check_updates)
+                self.root.after(0,failed)
+        threading.Thread(target=worker,daemon=True).start()
     def export(self):
         if not self.last_history:return messagebox.showinfo('AI HIVE','Dışa aktarılacak mesaj yok.')
         path=filedialog.asksaveasfilename(defaultextension='.md',filetypes=[('Markdown','*.md'),('JSON','*.json')])
