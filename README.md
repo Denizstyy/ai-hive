@@ -8,7 +8,7 @@ After installing or updating the repository:
 
 ```bash
 cd ~/.local/share/ai-hive
-./start-web.sh
+bash start-web.sh
 ```
 
 Then open **http://127.0.0.1:8765** in your browser. Keep the local bridge running while using AI HIVE. Open your supported AI chat tabs in Firefox and load the extension from `firefox/manifest.json` via `about:debugging#/runtime/this-firefox`.
