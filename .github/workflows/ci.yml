@@ -1,0 +1,29 @@
+name: AI HIVE checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Python syntax
+        run: python -m compileall -q bridge desktop.py updater.py tools tests
+      - name: Bridge API tests
+        run: python -m unittest discover -s tests -v
+      - name: Firefox connector syntax
+        run: |
+          node --check firefox/background.js
+          node --check firefox/content.js
+      - name: Validate extension manifest
+        run: python -m json.tool firefox/manifest.json > /dev/null
