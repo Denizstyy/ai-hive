@@ -55,7 +55,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "status": state, "last_seen": a["last_seen"],
                                 "label": profile.get("label", a["site"]),
                                 "role": profile.get("role", "Genel")})
-                return self.send(200, {"version": "1.4.0", "agents": out, "history": list(history),
+                return self.send(200, {"version": "1.5.0", "agents": out, "history": list(history),
                     "settings": settings, "active_turns": dict(turn_counts)})
         if p.path == "/api/poll":
             aid = parse_qs(p.query).get("id", [""])[0]
