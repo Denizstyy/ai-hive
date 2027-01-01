@@ -9,8 +9,9 @@ fi
 mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/ai-hive"
 PID_FILE="${XDG_RUNTIME_DIR:-/tmp}/ai-hive-bridge.pid"
 STATUS="$(curl -fsS http://127.0.0.1:8765/api/status 2>/dev/null || true)"
-if [[ "$STATUS" == *'"version":"1.6.0"'* ]]; then
-  echo "AI HIVE Bridge 1.6.0 zaten çalışıyor."
+VERSION="$(tr -d '\r\n' < "$ROOT/VERSION")"
+if [[ "$STATUS" == *'"version":"'"$VERSION"'"'* ]]; then
+  echo "AI HIVE Bridge $VERSION zaten çalışıyor."
 else
   if [[ -f "$PID_FILE" ]]; then
     OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
@@ -27,7 +28,7 @@ else
   python3 "$ROOT/bridge/server.py" >"${XDG_CACHE_HOME:-$HOME/.cache}/ai-hive/bridge.log" 2>&1 &
   echo $! > "$PID_FILE"
   for i in {1..30}; do
-    curl -fsS http://127.0.0.1:8765/api/status | grep -q '"version":"1.6.0"' && break
+    curl -fsS http://127.0.0.1:8765/api/status | grep -q '"version":"'"$VERSION"'"' && break
     sleep .2
   done
   curl -fsS http://127.0.0.1:8765/api/status | grep -q '"version":"1.6.0"' || {
