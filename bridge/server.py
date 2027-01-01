@@ -30,8 +30,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         origin = self.headers.get("Origin", "")
-        allowed_origins = {
-        }
         if origin.startswith("moz-extension://"):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
