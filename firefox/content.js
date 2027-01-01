@@ -57,15 +57,25 @@
     injectedTexts.add(value);
   }
   async function poll(){
-    if(busy)return;busy=true;
+    if(busy)return;
+    const input=composer();
+    if(!input)return;
+    const draft=input.tagName==='TEXTAREA'||input.tagName==='INPUT'?input.value:input.innerText;
+    if((draft||'').trim())return;
+    busy=true;
     try{
       const r=await request('/api/poll',{}, {id});
+      if(!r.settings?.enabled||!r.settings?.auto_send)return;
       for(const m of (r.messages||[])){
         if(m.turn_id){turnId=m.turn_id;sessionStorage.setItem(turnKey,turnId)}
-        const el=composer();if(!el)continue;
+        const el=composer();if(!el)break;
+        const current=el.tagName==='TEXTAREA'||el.tagName==='INPUT'?el.value:el.innerText;
+        if((current||'').trim())break;
         fill(el,m.text);
         await new Promise(res=>setTimeout(res,500));
-        if(r.settings?.enabled&&r.settings?.auto_send){const b=sendButton();if(b)b.click()}
+        const b=sendButton();
+        if(b)b.click();
+        else console.warn('[AI HIVE] Send button not found; message remains in the composer.');
       }
     }catch(e){console.error('[AI HIVE] Poll:',e)}
     finally{busy=false}
