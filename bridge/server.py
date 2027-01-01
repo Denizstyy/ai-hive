@@ -29,7 +29,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         origin = self.headers.get("Origin", "")
-        if origin.startswith("moz-extension://"):
+        allowed_origins = {
+            "https://ai-hive-styteam.vercel.app",
+            "https://ai-hive-three.vercel.app",
+        }
+        if origin.startswith("moz-extension://") or origin in allowed_origins:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
