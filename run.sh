@@ -2,6 +2,9 @@
 set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
+if [[ ! -s "$ROOT/assets/icon.png" ]]; then
+  python3 "$ROOT/tools/generate_icon.py" --output "$ROOT/assets/icon.png"
+fi
 if ! python3 -c 'import tkinter' >/dev/null 2>&1; then
   echo "Tkinter bulunamadı. Ubuntu/Zorin için: sudo apt install python3-tk"
   exit 1
