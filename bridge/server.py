@@ -87,7 +87,10 @@ class Handler(BaseHTTPRequestHandler):
                 agents[aid]["last_seen"] = time.time()
                 q = queues.setdefault(aid, deque())
                 out = []
-                while q and len(out) < 8: out.append(q.popleft())
+                # Preserve queued work while automation is paused. The user can
+                # resume forwarding without losing messages that were waiting.
+                if settings["enabled"] and settings["auto_send"]:
+                    while q and len(out) < 8: out.append(q.popleft())
                 return self.send(200, {"messages": out, "settings": settings})
         self.send(404, {"error": "not found"})
     def do_POST(self):
