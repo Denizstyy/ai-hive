@@ -1,0 +1,32 @@
+name: Firefox extension package
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "extension-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate extension
+        run: |
+          python -m json.tool firefox/manifest.json > /dev/null
+          node --check firefox/background.js
+          node --check firefox/content.js
+      - name: Build XPI
+        run: |
+          cd firefox
+          zip -r ../ai-hive-connector.xpi manifest.json background.js content.js
+      - name: Upload unsigned package for Mozilla signing
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-hive-connector-xpi
+          path: ai-hive-connector.xpi
+          if-no-files-found: error
+          retention-days: 30
