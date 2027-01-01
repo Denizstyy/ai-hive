@@ -168,8 +168,9 @@ class HiveApp:
                     raise RuntimeError(result.get('error') or 'Güncelleme uygulanamadı')
                 self.root.after(0,self.root.destroy)
             except Exception as e:
+                err=str(e)
                 def failed():
-                    self.update_info.config(text=f'Güncelleme başarısız: {str(e)}',fg='#ff9c9c')
+                    self.update_info.config(text=f'Güncelleme başarısız: {err}',fg='#ff9c9c')
                     self.update_button.config(text='TEKRAR DENE',state='normal',command=self.check_updates)
                 self.root.after(0,failed)
         threading.Thread(target=worker,daemon=True).start()
