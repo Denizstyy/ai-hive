@@ -20,7 +20,7 @@ def api(path,data=None,timeout=3):
     with urllib.request.urlopen(req,timeout=timeout) as r:return json.loads(r.read().decode())
 class HiveApp:
     def __init__(self,root):
-        self.root=root;root.title('AI HIVE');root.geometry('1180x800');root.minsize(940,650)
+        self.root=root;root.title('AI HIVE');root.wm_class('AIHive');root.geometry('1180x800');root.minsize(940,650)
         root.configure(bg=BG);self.last_history=[];self.agent_vars={};self.icon_image=None;self.logo_image=None
         self._refresh_job=None
         style=ttk.Style(root);style.theme_use('clam')
