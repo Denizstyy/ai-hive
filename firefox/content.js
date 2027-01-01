@@ -181,7 +181,7 @@
   }
 
   async function poll() {
-    if (busy || pending.length || !document.visibilityState === "visible") return;
+    if (busy || pending.length || document.visibilityState !== "visible") return;
     const element = composer();
     if (!element || (readComposer(element) || "").trim()) return;
     busy = true;
