@@ -12,7 +12,7 @@ WEB_ROOT = Path(__file__).resolve().parent.parent / "web"
 lock = threading.RLock()
 agents, queues = {}, {}
 history = deque(maxlen=500)
-EXTENSION_ORIGIN = "moz-extension://aihive-connector@local.ai"
+EXTENSION_ID = "aihive-connector@local.ai"
 SESSION_TOKEN = secrets.token_urlsafe(32)
 settings = {
     "enabled": True, "auto_send": True, "max_turns": 6,
@@ -29,7 +29,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def origin_allowed(self):
         origin = self.headers.get('Origin', '')
-        return not origin or origin == EXTENSION_ORIGIN
+        return not origin or (origin.startswith('moz-extension://') and self.headers.get('X-AI-HIVE-Extension-ID') == EXTENSION_ID)
     def authorized(self, path):
         origin = self.headers.get('Origin', '')
         if not self.origin_allowed(): return False
@@ -41,10 +41,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         origin = self.headers.get("Origin", "")
-        if origin == EXTENSION_ORIGIN:
+        if origin.startswith('moz-extension://') and self.headers.get('X-AI-HIVE-Extension-ID') == EXTENSION_ID:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-AI-HIVE-Token")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-AI-HIVE-Token, X-AI-HIVE-Extension-ID")
         self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
@@ -52,10 +52,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         origin = self.headers.get("Origin", "")
         self.send_response(204)
-        if origin == EXTENSION_ORIGIN:
+        if origin.startswith('moz-extension://') and self.headers.get('X-AI-HIVE-Extension-ID') == EXTENSION_ID:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-AI-HIVE-Token")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-AI-HIVE-Token, X-AI-HIVE-Extension-ID")
         self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
@@ -112,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path).path
         if not self.authorized(p): return self.send(403, {"error":"origin or token rejected"})
         if p == "/api/handshake":
-            if self.headers.get('Origin', '') != EXTENSION_ORIGIN:
+            if not self.headers.get('Origin', '').startswith('moz-extension://') or self.headers.get('X-AI-HIVE-Extension-ID') != EXTENSION_ID:
                 return self.send(403, {"error":"extension origin required"})
             return self.send(200, {"token": SESSION_TOKEN})
         if p == "/api/register":
