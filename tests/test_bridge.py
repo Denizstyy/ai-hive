@@ -118,8 +118,8 @@ class BridgeApiTests(unittest.TestCase):
 
     def test_settings_are_clamped(self):
         _, _, body = self.request("/api/settings", {"max_turns": 99, "cooldown_seconds": 0})
-        self.assertEqual(body["settings"]["max_turns"], 30)
-        self.assertEqual(body["settings"]["cooldown_seconds"], 1)
+        self.assertEqual(body["settings"]["max_turns"], 20)
+        self.assertEqual(body["settings"]["cooldown_seconds"], 2)
 
     def test_options_preflight_has_no_body_and_allows_extension(self):
         status, headers, body = self.request(
@@ -129,6 +129,33 @@ class BridgeApiTests(unittest.TestCase):
         self.assertEqual(status, 204)
         self.assertEqual(headers.get("Access-Control-Allow-Origin"), "moz-extension://unit-test")
         self.assertEqual(body, {})
+
+
+    def test_extension_requires_handshake_token(self):
+        origin = {"Origin": server.EXTENSION_ORIGIN}
+        status, _, _ = self.request("/api/register", {"id": "a", "site": "ChatGPT"}, headers=origin)
+        self.assertEqual(status, 403)
+        status, _, handshake = self.request("/api/handshake", {}, headers=origin)
+        self.assertEqual(status, 200)
+        headers = {**origin, "X-AI-HIVE-Token": handshake["token"]}
+        status, _, _ = self.request("/api/register", {"id": "a", "site": "ChatGPT"}, headers=headers)
+        self.assertEqual(status, 200)
+
+    def test_untrusted_origin_is_rejected(self):
+        status, _, _ = self.request("/api/status", headers={"Origin": "https://evil.example"})
+        self.assertEqual(status, 403)
+
+    def test_direct_mention_targets_only_named_provider(self):
+        self.register("a", "ChatGPT")
+        self.register("b", "Claude")
+        self.register("c", "Gemini")
+        _, _, body = self.request("/api/broadcast", {"text": "@claude Review this"})
+        self.assertEqual(body["recipients"], 1)
+        _, _, a = self.request("/api/poll?id=a")
+        _, _, b = self.request("/api/poll?id=b")
+        self.assertEqual(a["messages"], [])
+        self.assertEqual(len(b["messages"]), 1)
+        self.assertIn("Review this", b["messages"][0]["text"])
 
     def test_unknown_route_returns_404(self):
         status, _, _ = self.request("/api/not-a-route")
