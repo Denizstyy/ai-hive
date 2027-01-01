@@ -52,7 +52,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         origin = self.headers.get("Origin", "")
         self.send_response(204)
-        if origin.startswith('moz-extension://') and self.headers.get('X-AI-HIVE-Extension-ID') == EXTENSION_ID:
+        # The preflight omits custom header values; authenticate the actual request.
+        if origin.startswith('moz-extension://'):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-AI-HIVE-Token, X-AI-HIVE-Extension-ID")
