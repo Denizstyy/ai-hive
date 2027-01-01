@@ -136,10 +136,7 @@ class Handler(BaseHTTPRequestHandler):
                             rr_index += 1
                         elif mode == "manual": recipients = []
                         packet = {"event_id":event_id,"turn_id":turn_id,"from":site,
-                            "role":role,"text":f"[AI HIVE | {site} | {role.upper()}]
-Ortak konuşma bağlamı. Önceki mesajları dikkate al; kendi yanıtını üret.
-
-{txt}"}
+                            "role":role,"text":f"[AI HIVE | {site} | {role.upper()}]\nOrtak konuşma bağlamı. Önceki mesajları dikkate al; kendi yanıtını üret.\n\n{txt}"}
                         for other in recipients:
                             q = queues.setdefault(other, deque())
                             if len(q) >= 40: q.popleft()
@@ -160,8 +157,7 @@ Ortak konuşma bağlamı. Önceki mesajları dikkate al; kendi yanıtını üret
                     q = queues.setdefault(aid,deque())
                     if len(q)>=40:q.popleft()
                     q.append({"event_id":str(uuid.uuid4()),"turn_id":turn_id,"from":"HIVE CORE",
-                              "role":"user","text":"[AI HIVE ortak görev]
-"+txt})
+                              "role":"user","text":"[AI HIVE ortak görev]\n"+txt})
                 history.append({"event_id":str(uuid.uuid4()),"turn_id":turn_id,"agent_id":"core",
                                 "site":"HIVE CORE","role":"user","text":txt,"time":time.time()})
             return self.send(200,{"ok":True,"recipients":len(recipients)})
