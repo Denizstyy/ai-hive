@@ -9,7 +9,7 @@ BASE='http://127.0.0.1:8765'
 ROOT_DIR=os.path.dirname(os.path.abspath(__file__))
 try:
     with open(os.path.join(ROOT_DIR,'VERSION'),encoding='utf-8') as version_file: APP_VERSION=version_file.read().strip()
-except OSError: APP_VERSION='1.8.0'
+except OSError: APP_VERSION='1.8.1'
 def version_key(value):
     try:return tuple(int(part) for part in value.strip().split('.'))
     except Exception:return (0,)
