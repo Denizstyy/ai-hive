@@ -14,6 +14,12 @@ agents, queues = {}, {}
 history = deque(maxlen=500)
 EXTENSION_ID = "aihive-connector@local.ai"
 SESSION_TOKEN = secrets.token_urlsafe(32)
+TOKEN_FILE = Path(__file__).resolve().parent.parent / "firefox" / "bridge-token.json"
+try:
+    TOKEN_FILE.write_text(json.dumps({"token": SESSION_TOKEN}), encoding="utf-8")
+    TOKEN_FILE.chmod(0o600)
+except OSError:
+    pass
 settings = {
     "enabled": True, "auto_send": True, "max_turns": 6,
     "cooldown_seconds": 4, "mode": "broadcast", "selected": [],
