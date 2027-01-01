@@ -9,7 +9,7 @@ async function handshake() {
   if (!tokenPromise) {
     tokenPromise = fetch(BRIDGE + "/api/handshake", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-AI-HIVE-Extension-ID": browser.runtime.id },
       body: "{}",
       cache: "no-store"
     }).then(async response => {
@@ -41,7 +41,8 @@ browser.runtime.onMessage.addListener(async message => {
         method,
         headers: {
           ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
-          "X-AI-HIVE-Token": token
+          "X-AI-HIVE-Token": token,
+          "X-AI-HIVE-Extension-ID": browser.runtime.id
         },
         body: method === "POST" ? JSON.stringify(message.data || {}) : undefined,
         cache: "no-store"
