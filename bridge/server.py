@@ -33,7 +33,7 @@ class Handler(BaseHTTPRequestHandler):
     def authorized(self, path):
         origin = self.headers.get('Origin', '')
         if not self.origin_allowed(): return False
-        if origin == EXTENSION_ORIGIN and path != '/api/handshake':
+        if origin.startswith('moz-extension://') and path != '/api/handshake':
             return secrets.compare_digest(self.headers.get('X-AI-HIVE-Token', ''), SESSION_TOKEN)
         return True
     def send(self, code, obj):
