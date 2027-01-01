@@ -22,6 +22,11 @@ class HiveApp:
         self.root=root;root.title('AI HIVE');root.geometry('1180x800');root.minsize(940,650)
         root.configure(bg=BG);self.last_history=[];self.agent_vars={};self.icon_image=None;self.logo_image=None
         icon_path=os.path.join(ROOT_DIR,'assets','icon.png')
+        if not os.path.isfile(icon_path):
+            icon_generator=os.path.join(ROOT_DIR,'tools','generate_icon.py')
+            if os.path.isfile(icon_generator):
+                try:subprocess.run([sys.executable,icon_generator,'--output',icon_path],check=True,timeout=60,capture_output=True)
+                except Exception:pass
         if os.path.isfile(icon_path):
             try:
                 self.icon_image=tk.PhotoImage(file=icon_path);root.iconphoto(True,self.icon_image)
