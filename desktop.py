@@ -5,6 +5,13 @@ from tkinter import messagebox, filedialog, simpledialog
 from datetime import datetime
 
 BASE='http://127.0.0.1:8765'
+ROOT_DIR=os.path.dirname(os.path.abspath(__file__))
+try:
+    with open(os.path.join(ROOT_DIR,'VERSION'),encoding='utf-8') as version_file: APP_VERSION=version_file.read().strip()
+except OSError: APP_VERSION='1.7.0'
+def version_key(value):
+    try:return tuple(int(part) for part in value.strip().split('.'))
+    except Exception:return (0,)
 BG='#090e18'; PANEL='#111a29'; PANEL2='#0c1421'; LINE='#243249'; TEXT='#edf4ff'; MUTED='#8da0ba'; BLUE='#70aaff'; GREEN='#4dd6a0'
 def api(path,data=None,timeout=3):
     raw=None if data is None else json.dumps(data).encode()
@@ -13,16 +20,24 @@ def api(path,data=None,timeout=3):
 class HiveApp:
     def __init__(self,root):
         self.root=root;root.title('AI HIVE');root.geometry('1180x800');root.minsize(940,650)
-        root.configure(bg=BG);self.last_history=[];self.agent_vars={};self._build();self.refresh();root.after(2500,self.check_updates)
+        root.configure(bg=BG);self.last_history=[];self.agent_vars={};self.icon_image=None;self.logo_image=None
+        icon_path=os.path.join(ROOT_DIR,'assets','icon.png')
+        if os.path.isfile(icon_path):
+            try:
+                self.icon_image=tk.PhotoImage(file=icon_path);root.iconphoto(True,self.icon_image)
+                self.logo_image=self.icon_image.subsample(8,8)
+            except tk.TclError:pass
+        self._build();self.refresh();root.after(2500,self.check_updates)
         root.protocol('WM_DELETE_WINDOW',root.destroy)
     def label(self,p,t,s=10,c=TEXT,b=False,**kw):
         return tk.Label(p,text=t,bg=p['bg'],fg=c,font=('DejaVu Sans',s,'bold' if b else 'normal'),**kw)
     def _build(self):
         top=tk.Frame(self.root,bg=BG);top.pack(fill='x',padx=24,pady=(18,12))
-        self.label(top,'◈',30,BLUE,True).pack(side='left')
+        if self.logo_image: tk.Label(top,image=self.logo_image,bg=BG).pack(side='left')
+        else: self.label(top,'⬡',30,BLUE,True).pack(side='left')
         brand=tk.Frame(top,bg=BG);brand.pack(side='left',padx=10)
         self.label(brand,'AI HIVE',22,TEXT,True).pack(anchor='w')
-        self.label(brand,'MULTI-AI COMMAND CENTER · v1.6.0',8,MUTED,True).pack(anchor='w')
+        self.label(brand,f'MULTI-AI COMMAND CENTER · v{APP_VERSION}',8,MUTED,True).pack(anchor='w')
         self.status=tk.Label(top,text='● BAĞLANIYOR',bg='#142337',fg=BLUE,font=('DejaVu Sans',9,'bold'),padx=14,pady=8);self.status.pack(side='right')
         body=tk.Frame(self.root,bg=BG);body.pack(fill='both',expand=True,padx=24,pady=6)
         left=tk.Frame(body,bg=BG,width=310);left.pack(side='left',fill='y');left.pack_propagate(False)
@@ -53,7 +68,7 @@ class HiveApp:
         tk.Button(left,text='AKIŞI DIŞA AKTAR',command=self.export,bg='#183b36',fg=TEXT,relief='flat',pady=8).pack(fill='x',padx=4,pady=4)
         self.update_button=tk.Button(left,text='GÜNCELLEME KONTROLÜ',command=self.check_updates,bg='#26364d',fg=TEXT,relief='flat',pady=8)
         self.update_button.pack(fill='x',padx=4,pady=4)
-        self.update_info=self.label(left,'Sürüm: 1.6.0',8,MUTED)
+        self.update_info=self.label(left,f'Sürüm: {APP_VERSION}',8,MUTED)
         self.update_info.pack(anchor='w',padx=8,pady=(2,8))
         feedcard=tk.Frame(right,bg=PANEL,highlightbackground=LINE,highlightthickness=1);feedcard.pack(fill='both',expand=True)
         head=tk.Frame(feedcard,bg=PANEL);head.pack(fill='x',padx=18,pady=(14,8))
@@ -142,9 +157,9 @@ class HiveApp:
             try:
                 with urllib.request.urlopen('https://raw.githubusercontent.com/Denizstyy/ai-hive/main/VERSION',timeout=12) as r:
                     latest=r.read().decode().strip()
-                current='1.6.0'
+                current=APP_VERSION
                 def done():
-                    if latest and latest!=current:
+                    if latest and version_key(latest)>version_key(current):
                         self.update_info.config(text=f'Yeni sürüm mevcut: {latest}',fg=GREEN)
                         self.update_button.config(text='ŞİMDİ GÜNCELLE',state='normal',command=self.apply_update)
                     else:
