@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<defs>
+  <linearGradient id="hive" x1="0" y1="0" x2="1" y2="1">
+    <stop stop-color="#70aaff"/><stop offset=".55" stop-color="#55dfd0"/><stop offset="1" stop-color="#a58cff"/>
+  </linearGradient>
+  <radialGradient id="bg"><stop stop-color="#172b46"/><stop offset="1" stop-color="#080f1d"/></radialGradient>
+</defs>
+<rect x="12" y="12" width="488" height="488" rx="112" fill="url(#bg)" stroke="#263c5c" stroke-width="5"/>
+<g fill="none" stroke="url(#hive)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M256 256 256 102 M256 256 389 179 M256 256 389 333 M256 256 256 410 M256 256 123 333 M256 256 123 179"/>
+  <path d="m256 164 80 46v92l-80 46-80-46v-92z"/>
+  <path d="m256 72 28 16v32l-28 16-28-16V88z M389 143l28 16v32l-28 16-28-16v-32z M389 297l28 16v32l-28 16-28-16v-32z M256 379l28 16v32l-28 16-28-16v-32z M123 297l28 16v32l-28 16-28-16v-32z M123 143l28 16v32l-28 16-28-16v-32z"/>
+</g>
+<circle cx="256" cy="256" r="30" fill="#edf7ff"/>
+<circle cx="256" cy="256" r="12" fill="#55dfd0"/>
+</svg>
