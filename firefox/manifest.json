@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "AI HIVE Connector",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Shares visible AI conversation messages through the local AI HIVE bridge.",
   "permissions": ["storage", "http://127.0.0.1:8765/*"],
   "background": {"scripts": ["background.js"], "persistent": true},
