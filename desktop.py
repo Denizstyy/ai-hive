@@ -22,7 +22,7 @@ class HiveApp:
         self.label(top,'◈',30,BLUE,True).pack(side='left')
         brand=tk.Frame(top,bg=BG);brand.pack(side='left',padx=10)
         self.label(brand,'AI HIVE',22,TEXT,True).pack(anchor='w')
-        self.label(brand,'MULTI-AI COMMAND CENTER · v1.5.0',8,MUTED,True).pack(anchor='w')
+        self.label(brand,'MULTI-AI COMMAND CENTER · v1.6.0',8,MUTED,True).pack(anchor='w')
         self.status=tk.Label(top,text='● BAĞLANIYOR',bg='#142337',fg=BLUE,font=('DejaVu Sans',9,'bold'),padx=14,pady=8);self.status.pack(side='right')
         body=tk.Frame(self.root,bg=BG);body.pack(fill='both',expand=True,padx=24,pady=6)
         left=tk.Frame(body,bg=BG,width=310);left.pack(side='left',fill='y');left.pack_propagate(False)
@@ -53,7 +53,7 @@ class HiveApp:
         tk.Button(left,text='AKIŞI DIŞA AKTAR',command=self.export,bg='#183b36',fg=TEXT,relief='flat',pady=8).pack(fill='x',padx=4,pady=4)
         self.update_button=tk.Button(left,text='GÜNCELLEME KONTROLÜ',command=self.check_updates,bg='#26364d',fg=TEXT,relief='flat',pady=8)
         self.update_button.pack(fill='x',padx=4,pady=4)
-        self.update_info=self.label(left,'Sürüm: 1.5.0',8,MUTED)
+        self.update_info=self.label(left,'Sürüm: 1.6.0',8,MUTED)
         self.update_info.pack(anchor='w',padx=8,pady=(2,8))
         feedcard=tk.Frame(right,bg=PANEL,highlightbackground=LINE,highlightthickness=1);feedcard.pack(fill='both',expand=True)
         head=tk.Frame(feedcard,bg=PANEL);head.pack(fill='x',padx=18,pady=(14,8))
@@ -142,7 +142,7 @@ class HiveApp:
             try:
                 with urllib.request.urlopen('https://raw.githubusercontent.com/Denizstyy/ai-hive/main/VERSION',timeout=12) as r:
                     latest=r.read().decode().strip()
-                current='1.5.0'
+                current='1.6.0'
                 def done():
                     if latest and latest!=current:
                         self.update_info.config(text=f'Yeni sürüm mevcut: {latest}',fg=GREEN)
