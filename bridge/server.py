@@ -7,6 +7,7 @@ import json, threading, time, uuid
 from pathlib import Path
 
 HOST, PORT = "127.0.0.1", 8765
+APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip()
 WEB_ROOT = Path(__file__).resolve().parent.parent / "web"
 lock = threading.RLock()
 agents, queues = {}, {}
@@ -30,10 +31,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         origin = self.headers.get("Origin", "")
         allowed_origins = {
-            "https://ai-hive-styteam.vercel.app",
-            "https://ai-hive-three.vercel.app",
         }
-        if origin.startswith("moz-extension://") or origin in allowed_origins:
+        if origin.startswith("moz-extension://"):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
@@ -41,7 +40,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
-    def do_OPTIONS(self): self.send(204, {})
+    def do_OPTIONS(self):
+        origin = self.headers.get("Origin", "")
+        self.send_response(204)
+        if origin.startswith("moz-extension://"):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.end_headers()
     def body(self):
         n = int(self.headers.get("Content-Length", "0"))
         if n < 0 or n > 200000: raise ValueError()
@@ -72,7 +80,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "status": state, "last_seen": a["last_seen"],
                                 "label": profile.get("label", a["site"]),
                                 "role": profile.get("role", "Genel")})
-                return self.send(200, {"version": "1.6.0", "agents": out, "history": list(history),
+                return self.send(200, {"version": APP_VERSION, "agents": out, "history": list(history),
                     "settings": settings, "active_turns": dict(turn_counts)})
         if p.path == "/api/poll":
             aid = parse_qs(p.query).get("id", [""])[0]
