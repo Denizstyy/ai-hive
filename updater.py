@@ -66,9 +66,10 @@ def apply_update():
     cache=os.path.expanduser("~/.cache/ai-hive")
     os.makedirs(cache,exist_ok=True)
     log=open(os.path.join(cache,"bridge.log"),"a")
-    subprocess.Popen([sys.executable,os.path.join(INSTALL,"bridge/server.py")],
+    bridge=subprocess.Popen([sys.executable,os.path.join(INSTALL,"bridge/server.py")],
         cwd=INSTALL,stdout=log,
         stderr=subprocess.STDOUT,start_new_session=True,env=env)
+    with open(pidfile,"w") as f:f.write(str(bridge.pid))
     time.sleep(.5)
     subprocess.Popen([sys.executable,os.path.join(INSTALL,"desktop.py")],
         cwd=INSTALL,start_new_session=True,env=env)
