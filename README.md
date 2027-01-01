@@ -1,4 +1,4 @@
-# AI HIVE — Multi-AI Command Center 1.4.0
+# AI HIVE — Multi-AI Command Center 1.5.0
 
 AI HIVE collects visible user prompts and AI replies from supported Firefox chat tabs into a local desktop activity feed. It uses no provider API keys or cloud relay.
 
@@ -9,7 +9,7 @@ curl -fsSL https://raw.githubusercontent.com/Denizstyy/ai-hive/main/install.sh |
 
 Load `~/.local/share/ai-hive/firefox/manifest.json` from Firefox `about:debugging#/runtime/this-firefox`.
 
-## 1.4.0
+## 1.5.0
 - Fixed composer layout and sidebar text wrapping.
 - Added message role labels, timestamps, and distinct colors.
 - Added per-agent selection, Broadcast, Round-Robin, and Manual routing modes.
@@ -17,6 +17,7 @@ Load `~/.local/share/ai-hive/firefox/manifest.json` from Firefox `about:debuggin
 - Added connection states based on heartbeat age.
 - Added Markdown and JSON export.
 - Added session profile support in the bridge data model.
+- Added in-app version check and one-click update with automatic desktop and bridge restart.
 
 ## Safety and limitations
 - Only visible DOM text is collected; cookies, credentials, and session tokens are not accessed.
