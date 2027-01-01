@@ -28,7 +28,9 @@ python3 "$HOME/.local/share/ai-hive/tools/generate_icon.py" --output "$HOME/.loc
 ICON_DIR="$HOME/.local/share/icons/hicolor/512x512/apps"
 mkdir -p "$ICON_DIR"
 cp "$HOME/.local/share/ai-hive/assets/icon.png" "$ICON_DIR/ai-hive.png"
+# Refresh the desktop database so the launcher and running window share one identity.
 sed "s|Exec=ai-hive|Exec=$HOME/.local/bin/ai-hive|" "$HOME/.local/share/ai-hive/linux/ai-hive.desktop" > "$HOME/.local/share/applications/ai-hive.desktop"
+chmod 644 "$HOME/.local/share/applications/ai-hive.desktop" "$ICON_DIR/ai-hive.png"
 gtk-update-icon-cache -f "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
 echo "AI HIVE kuruldu. Uygulamalar menüsünden açabilir veya 'ai-hive' komutunu çalıştırabilirsin."
