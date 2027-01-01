@@ -7,21 +7,17 @@ let retryDelay = 500;
 async function handshake() {
   if (sessionToken) return sessionToken;
   if (!tokenPromise) {
-    tokenPromise = fetch(BRIDGE + "/api/handshake", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-AI-HIVE-Extension-ID": browser.runtime.id },
-      body: "{}",
-      cache: "no-store"
-    }).then(async response => {
-      if (!response.ok) throw new Error("AI HIVE handshake HTTP " + response.status);
-      const data = await response.json();
-      if (typeof data.token !== "string" || data.token.length < 32) {
-        throw new Error("Invalid AI HIVE session token");
-      }
-      sessionToken = data.token;
-      retryDelay = 500;
-      return sessionToken;
-    }).finally(() => { tokenPromise = null; });
+    tokenPromise = fetch(browser.runtime.getURL("bridge-token.json"), { cache: "no-store" })
+      .then(async response => {
+        if (!response.ok) throw new Error("AI HIVE local token file is not ready");
+        const data = await response.json();
+        if (typeof data.token !== "string" || data.token.length < 32) {
+          throw new Error("Invalid AI HIVE session token");
+        }
+        sessionToken = data.token;
+        retryDelay = 500;
+        return sessionToken;
+      }).finally(() => { tokenPromise = null; });
   }
   return tokenPromise;
 }
@@ -42,7 +38,6 @@ browser.runtime.onMessage.addListener(async message => {
         headers: {
           ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
           "X-AI-HIVE-Token": token,
-          "X-AI-HIVE-Extension-ID": browser.runtime.id
         },
         body: method === "POST" ? JSON.stringify(message.data || {}) : undefined,
         cache: "no-store"
