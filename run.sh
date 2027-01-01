@@ -31,7 +31,7 @@ else
     curl -fsS http://127.0.0.1:8765/api/status | grep -q '"version":"'"$VERSION"'"' && break
     sleep .2
   done
-  curl -fsS http://127.0.0.1:8765/api/status | grep -q '"version":"1.6.0"' || {
+  curl -fsS http://127.0.0.1:8765/api/status | grep -q '"version":"'"$VERSION"'"' || {
     echo "AI HIVE Bridge başlatılamadı. Log: ${XDG_CACHE_HOME:-$HOME/.cache}/ai-hive/bridge.log"
     exit 1
   }
