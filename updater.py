@@ -53,6 +53,9 @@ def apply_update():
                 if os.path.exists(dst):shutil.rmtree(dst)
                 shutil.copytree(src,dst)
             else:shutil.copy2(src,dst)
+    icon_script=os.path.join(INSTALL,"tools","generate_icon.py")
+    if os.path.isfile(icon_script):
+        subprocess.run([sys.executable,icon_script,"--output",os.path.join(INSTALL,"assets","icon.png")],check=True,timeout=60)
     # Restart only the bridge process owned by this installation.
     pidfile=os.path.join(os.environ.get("XDG_RUNTIME_DIR","/tmp"),"ai-hive-bridge.pid")
     try:
