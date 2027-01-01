@@ -144,6 +144,8 @@
     const current = (readComposer(element) || "").trim();
     if (item.state === "queued") {
       if (current) return;
+      turnId = item.turnId || turnId;
+      sessionStorage.setItem(turnKey, turnId);
       fill(element, item.text);
       item.state = "filled";
       item.startedAt = Date.now();
@@ -190,7 +192,7 @@
       if (!result.settings?.enabled || !result.settings?.auto_send) return;
       for (const message of (result.messages || [])) {
         if (typeof message.text !== "string" || !message.text.trim()) continue;
-        pending.push({ text: message.text, state: "queued" });
+        pending.push({ text: message.text, turnId: message.turn_id || turnId, state: "queued" });
       }
     } catch (error) {
       console.warn("[AI HIVE] Poll failed:", error);
@@ -219,7 +221,7 @@
 
   heartbeat();
   scan();
-  setInterval(heartbeat, 10000);
+  setInterval(heartbeat, 4000);
   setInterval(() => {
     if (document.visibilityState === "visible") {
       scan();
