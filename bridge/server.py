@@ -3,7 +3,7 @@
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from collections import deque
-import json, threading, time, uuid
+import json, threading, time, uuid, secrets
 from pathlib import Path
 
 HOST, PORT = "127.0.0.1", 8765
@@ -12,6 +12,8 @@ WEB_ROOT = Path(__file__).resolve().parent.parent / "web"
 lock = threading.RLock()
 agents, queues = {}, {}
 history = deque(maxlen=500)
+EXTENSION_ORIGIN = "moz-extension://aihive-connector@local.ai"
+SESSION_TOKEN = secrets.token_urlsafe(32)
 settings = {
     "enabled": True, "auto_send": True, "max_turns": 6,
     "cooldown_seconds": 4, "mode": "broadcast", "selected": [],
@@ -25,15 +27,24 @@ def clean_text(value, limit=12000):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
+    def origin_allowed(self):
+        origin = self.headers.get('Origin', '')
+        return not origin or origin == EXTENSION_ORIGIN
+    def authorized(self, path):
+        origin = self.headers.get('Origin', '')
+        if not self.origin_allowed(): return False
+        if origin == EXTENSION_ORIGIN and path != '/api/handshake':
+            return secrets.compare_digest(self.headers.get('X-AI-HIVE-Token', ''), SESSION_TOKEN)
+        return True
     def send(self, code, obj):
         raw = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         origin = self.headers.get("Origin", "")
-        if origin.startswith("moz-extension://"):
+        if origin == EXTENSION_ORIGIN:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-AI-HIVE-Token")
         self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
@@ -41,10 +52,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         origin = self.headers.get("Origin", "")
         self.send_response(204)
-        if origin.startswith("moz-extension://"):
+        if origin == EXTENSION_ORIGIN:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-AI-HIVE-Token")
         self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
@@ -55,6 +66,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception: return {}
     def do_GET(self):
         p = urlparse(self.path)
+        if not self.authorized(p.path): return self.send(403, {"error":"origin or token rejected"})
         if p.path in ("/", "/index.html"):
             try:
                 raw = (WEB_ROOT / "index.html").read_bytes()
@@ -98,6 +110,11 @@ class Handler(BaseHTTPRequestHandler):
         try: d = self.body()
         except ValueError: return self.send(413, {"error": "request too large"})
         p = urlparse(self.path).path
+        if not self.authorized(p): return self.send(403, {"error":"origin or token rejected"})
+        if p == "/api/handshake":
+            if self.headers.get('Origin', '') != EXTENSION_ORIGIN:
+                return self.send(403, {"error":"extension origin required"})
+            return self.send(200, {"token": SESSION_TOKEN})
         if p == "/api/register":
             aid, site = clean_text(d.get("id"), 100) or str(uuid.uuid4()), clean_text(d.get("site"), 80) or "AI"
             with lock:
@@ -150,6 +167,10 @@ class Handler(BaseHTTPRequestHandler):
             if not txt: return self.send(400, {"error":"empty"})
             with lock:
                 recipients = list(agents)
+                mentions = {name.lower() for name in __import__('re').findall(r'@(chatgpt|claude|gemini|perplexity)\\b', txt, __import__('re').I)}
+                if mentions:
+                    recipients = [aid for aid in recipients if agents[aid]['site'].lower() in mentions]
+                    txt = __import__('re').sub(r'@(chatgpt|claude|gemini|perplexity)\\b', '', txt, flags=__import__('re').I).strip()
                 mode = settings["mode"]
                 if mode == "selected": recipients = [x for x in recipients if x in settings["selected"]]
                 elif mode == "round_robin" and recipients:
@@ -168,8 +189,8 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 if "enabled" in d: settings["enabled"] = bool(d["enabled"])
                 if "auto_send" in d: settings["auto_send"] = bool(d["auto_send"])
-                if "max_turns" in d: settings["max_turns"] = max(1,min(30,int(d["max_turns"])))
-                if "cooldown_seconds" in d: settings["cooldown_seconds"] = max(1,min(120,float(d["cooldown_seconds"])))
+                if "max_turns" in d: settings["max_turns"] = max(1,min(20,int(d["max_turns"])))
+                if "cooldown_seconds" in d: settings["cooldown_seconds"] = max(2,min(10,float(d["cooldown_seconds"])))
                 if d.get("mode") in ("broadcast","selected","round_robin","manual"): settings["mode"] = d["mode"]
                 if "selected" in d and isinstance(d["selected"],list): settings["selected"] = [str(x) for x in d["selected"]]
             return self.send(200,{"settings":settings})
