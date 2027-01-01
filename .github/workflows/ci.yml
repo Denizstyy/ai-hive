@@ -19,6 +19,12 @@ jobs:
           node-version: "22"
       - name: Python syntax
         run: python -m compileall -q bridge desktop.py updater.py tools tests
+      - name: Generate and validate app icon
+        run: |
+          python tools/generate_icon.py --output /tmp/ai-hive-icon.png
+          python -c "import struct; p=open('/tmp/ai-hive-icon.png','rb').read(); assert p[:8] == bytes([137,80,78,71,13,10,26,10]); assert struct.unpack('>II',p[16:24]) == (512,512)"
+      - name: Shell syntax
+        run: bash -n install.sh run.sh start-web.sh
       - name: Bridge API tests
         run: python -m unittest discover -s tests -v
       - name: Firefox connector syntax
