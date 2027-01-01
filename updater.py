@@ -40,7 +40,9 @@ def apply_update():
                 target=os.path.realpath(os.path.join(tmp,member.name))
                 if not target.startswith(os.path.realpath(tmp)+os.sep):
                     raise RuntimeError("Güvensiz arşiv yolu reddedildi")
-            tf.extractall(tmp,filter="data")
+                if member.issym() or member.islnk():
+                    raise RuntimeError("Arşiv bağlantı dosyası içeriyor")
+            tf.extractall(tmp)
         source=os.path.join(tmp,root)
         with open(os.path.join(source,"VERSION"),encoding="utf-8") as f:
             archive_version=f.read().strip()
@@ -61,8 +63,11 @@ def apply_update():
             time.sleep(.35)
     except Exception:pass
     env=os.environ.copy()
+    cache=os.path.expanduser("~/.cache/ai-hive")
+    os.makedirs(cache,exist_ok=True)
+    log=open(os.path.join(cache,"bridge.log"),"a")
     subprocess.Popen([sys.executable,os.path.join(INSTALL,"bridge/server.py")],
-        cwd=INSTALL,stdout=open(os.path.expanduser("~/.cache/ai-hive/bridge.log"),"a"),
+        cwd=INSTALL,stdout=log,
         stderr=subprocess.STDOUT,start_new_session=True,env=env)
     time.sleep(.5)
     subprocess.Popen([sys.executable,os.path.join(INSTALL,"desktop.py")],
