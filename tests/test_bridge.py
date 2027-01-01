@@ -70,6 +70,17 @@ class BridgeApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(poll["messages"][0]["text"], "[AI HIVE ortak görev]\nCompare these ideas")
 
+    def test_poll_preserves_messages_while_automation_is_paused(self):
+        self.register("a", "ChatGPT")
+        self.request("/api/broadcast", {"text": "Keep this queued"})
+        self.request("/api/settings", {"enabled": False})
+        _, _, paused = self.request("/api/poll?id=a")
+        self.assertEqual(paused["messages"], [])
+        self.request("/api/settings", {"enabled": True})
+        _, _, resumed = self.request("/api/poll?id=a")
+        self.assertEqual(len(resumed["messages"]), 1)
+        self.assertIn("Keep this queued", resumed["messages"][0]["text"])
+
     def test_selected_mode_only_targets_selected_agents(self):
         self.register("a", "ChatGPT")
         self.register("b", "Claude")
