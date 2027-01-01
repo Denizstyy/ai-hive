@@ -167,10 +167,10 @@ class Handler(BaseHTTPRequestHandler):
             if not txt: return self.send(400, {"error":"empty"})
             with lock:
                 recipients = list(agents)
-                mentions = {name.lower() for name in __import__('re').findall(r'@(chatgpt|claude|gemini|perplexity)\\b', txt, __import__('re').I)}
+                mentions = {name.lower() for name in __import__('re').findall(r'@(chatgpt|claude|gemini|perplexity)', txt, __import__('re').I)}
                 if mentions:
                     recipients = [aid for aid in recipients if agents[aid]['site'].lower() in mentions]
-                    txt = __import__('re').sub(r'@(chatgpt|claude|gemini|perplexity)\\b', '', txt, flags=__import__('re').I).strip()
+                    txt = __import__('re').sub(r'@(chatgpt|claude|gemini|perplexity)', '', txt, flags=__import__('re').I).strip()
                 mode = settings["mode"]
                 if mode == "selected": recipients = [x for x in recipients if x in settings["selected"]]
                 elif mode == "round_robin" and recipients:
