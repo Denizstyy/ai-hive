@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """AI HIVE native Linux desktop client."""
 import json, urllib.request, tkinter as tk, threading, subprocess, sys, os
+from tkinter import ttk
 from tkinter import messagebox, filedialog, simpledialog
 from datetime import datetime
 
@@ -21,6 +22,12 @@ class HiveApp:
     def __init__(self,root):
         self.root=root;root.title('AI HIVE');root.geometry('1180x800');root.minsize(940,650)
         root.configure(bg=BG);self.last_history=[];self.agent_vars={};self.icon_image=None;self.logo_image=None
+        self._refresh_job=None
+        style=ttk.Style(root);style.theme_use('clam')
+        style.configure('Hive.TCheckbutton',background=PANEL,foreground=TEXT,font=('DejaVu Sans',9),padding=5)
+        style.map('Hive.TCheckbutton',background=[('active',PANEL)],foreground=[('disabled',MUTED)])
+        style.configure('Hive.TRadiobutton',background=PANEL,foreground=TEXT,font=('DejaVu Sans',9),padding=4)
+        style.map('Hive.TRadiobutton',background=[('active',PANEL)],foreground=[('selected',BLUE)])
         icon_path=os.path.join(ROOT_DIR,'assets','icon.png')
         if not os.path.isfile(icon_path):
             icon_generator=os.path.join(ROOT_DIR,'tools','generate_icon.py')
@@ -43,14 +50,18 @@ class HiveApp:
         brand=tk.Frame(top,bg=BG);brand.pack(side='left',padx=10)
         self.label(brand,'AI HIVE',22,TEXT,True).pack(anchor='w')
         self.label(brand,f'MULTI-AI COMMAND CENTER · v{APP_VERSION}',8,MUTED,True).pack(anchor='w')
-        self.status=tk.Label(top,text='● BAĞLANIYOR',bg='#142337',fg=BLUE,font=('DejaVu Sans',9,'bold'),padx=14,pady=8);self.status.pack(side='right')
+        self.status=tk.Button(top,text='● BAĞLANIYOR',command=self.show_status,bg='#142337',fg=BLUE,
+            activebackground='#1b2b42',activeforeground=TEXT,font=('DejaVu Sans',9,'bold'),
+            padx=14,pady=8,relief='flat',cursor='hand2');self.status.pack(side='right')
         body=tk.Frame(self.root,bg=BG);body.pack(fill='both',expand=True,padx=24,pady=6)
         left=tk.Frame(body,bg=BG,width=310);left.pack(side='left',fill='y');left.pack_propagate(False)
         right=tk.Frame(body,bg=BG);right.pack(side='left',fill='both',expand=True,padx=(16,0))
         self.card(left,'BAĞLI AI OTURUMLARI')
         self.agents=tk.Frame(left,bg=PANEL);self.agents.pack(fill='x',padx=1,pady=(0,8))
-        self.label(left,'Firefox’ta desteklenen AI sohbetlerini aç. Eklenti görünür mesajları yerel akışa aktarır.',9,MUTED,
-                   wraplength=270,justify='left',anchor='w').pack(fill='x',padx=10,pady=(2,14))
+        hint=tk.Frame(left,bg=PANEL2,highlightbackground=LINE,highlightthickness=1)
+        hint.pack(fill='x',padx=4,pady=(2,14))
+        self.label(hint,'Firefox’ta desteklenen AI sohbetlerini aç. Eklenti, görünür mesajları yerel akışa aktarır.',9,MUTED,
+                   wraplength=250,justify='left',anchor='w').pack(fill='x',padx=12,pady=10)
         self.card(left,'HIVE KONTROLLERİ')
         self.enabled=tk.BooleanVar(value=True);self.auto=tk.BooleanVar(value=True)
         self.check(left,'Otomatik paylaşım',self.enabled,'enabled')
@@ -59,8 +70,8 @@ class HiveApp:
         self.mode=tk.StringVar(value='broadcast')
         modebox=tk.Frame(left,bg=PANEL);modebox.pack(fill='x',padx=4)
         for value,title in [('broadcast','Broadcast'),('selected','Seçili AI'),('round_robin','Round-Robin'),('manual','Manuel')]:
-            tk.Radiobutton(modebox,text=title,variable=self.mode,value=value,command=self.save_mode,
-                bg=PANEL,fg=TEXT,selectcolor=PANEL2,activebackground=PANEL,anchor='w').pack(fill='x',padx=6)
+            ttk.Radiobutton(modebox,text=title,variable=self.mode,value=value,command=self.save_mode,
+                style='Hive.TRadiobutton').pack(fill='x',padx=6)
         limits=tk.Frame(left,bg=PANEL);limits.pack(fill='x',padx=4,pady=(10,4))
         self.label(limits,'Maks. tur',8,MUTED).grid(row=0,column=0,sticky='w',padx=7)
         self.maxturn=tk.IntVar(value=6);tk.Spinbox(limits,from_=1,to=30,width=5,textvariable=self.maxturn,
@@ -68,8 +79,11 @@ class HiveApp:
         self.label(limits,'Cooldown sn',8,MUTED).grid(row=1,column=0,sticky='w',padx=7)
         self.cooldown=tk.IntVar(value=4);tk.Spinbox(limits,from_=1,to=120,width=5,textvariable=self.cooldown,
             command=self.save_limits,bg=PANEL2,fg=TEXT,buttonbackground=PANEL).grid(row=1,column=1,padx=5,pady=4)
-        tk.Button(left,text='AYARLARI KAYDET',command=self.save_limits,bg='#1c3554',fg=TEXT,relief='flat',pady=8).pack(fill='x',padx=4,pady=6)
-        tk.Button(left,text='↻ DURUMU YENİLE',command=self.refresh,bg='#1c3554',fg=TEXT,relief='flat',pady=8).pack(fill='x',padx=4,pady=4)
+        tk.Button(left,text='ACİL DURDUR',command=self.emergency_stop,bg='#4a2029',fg='#ffdce1',
+            activebackground='#652b37',relief='flat',pady=9,font=('DejaVu Sans',9,'bold')).pack(fill='x',padx=4,pady=(8,5))
+        tk.Button(left,text='AYARLARI KAYDET',command=self.save_limits,bg='#1c3554',fg=TEXT,relief='flat',pady=8).pack(fill='x',padx=4,pady=4)
+        tk.Button(left,text='↻ DURUMU YENİLE',command=self.refresh,bg=PANEL2,fg=MUTED,
+            activebackground='#1a2940',activeforeground=TEXT,relief='flat',pady=8).pack(fill='x',padx=4,pady=4)
         tk.Button(left,text='AKIŞI DIŞA AKTAR',command=self.export,bg='#183b36',fg=TEXT,relief='flat',pady=8).pack(fill='x',padx=4,pady=4)
         self.update_button=tk.Button(left,text='GÜNCELLEME KONTROLÜ',command=self.check_updates,bg='#26364d',fg=TEXT,relief='flat',pady=8)
         self.update_button.pack(fill='x',padx=4,pady=4)
@@ -89,15 +103,18 @@ class HiveApp:
         self.prompt=tk.Text(compose,height=3,bg=PANEL2,fg=TEXT,insertbackground=TEXT,relief='flat',
             wrap='word',padx=12,pady=10,font=('DejaVu Sans',10))
         self.prompt.grid(row=0,column=0,sticky='nsew',padx=(12,8),pady=12)
-        tk.Button(compose,text='AI’LARA GÖNDER ➜',command=self.broadcast,bg='#347bd4',fg='white',
-            relief='flat',width=18,padx=8,pady=13).grid(row=0,column=1,sticky='e',padx=(4,12),pady=12)
+        self.prompt.bind('<Control-Return>',lambda _event:(self.broadcast(),'break')[1])
+        tk.Button(compose,text='➤  GÖNDER',command=self.broadcast,bg='#347bd4',fg='white',
+            activebackground='#2563bd',activeforeground='white',relief='flat',width=14,
+            padx=10,pady=13,font=('DejaVu Sans',9,'bold')).grid(row=0,column=1,sticky='e',padx=(4,12),pady=12)
+        self.label(compose,'Ctrl + Enter',7,MUTED).grid(row=1,column=0,columnspan=2,sticky='e',padx=16,pady=(0,8))
         self.label(self.root,'Yalnızca bu bilgisayardaki 127.0.0.1 yerel köprüsü kullanılır.',8,'#61738d').pack(pady=(7,10))
     def card(self,p,t):
         f=tk.Frame(p,bg=PANEL,highlightbackground=LINE,highlightthickness=1);f.pack(fill='x',pady=(0,10))
         self.label(f,t,9,TEXT,True).pack(anchor='w',padx=14,pady=12)
     def check(self,p,t,v,k):
-        tk.Checkbutton(p,text=t,variable=v,command=lambda:self.setting(k,v.get()),bg=PANEL,fg=TEXT,
-            selectcolor=PANEL2,activebackground=PANEL,anchor='w',wraplength=270,justify='left').pack(fill='x',padx=8,pady=2)
+        ttk.Checkbutton(p,text=t,variable=v,command=lambda:self.setting(k,v.get()),
+            style='Hive.TCheckbutton').pack(fill='x',padx=8,pady=2)
     def setting(self,k,v):
         try:api('/api/settings',{k:v})
         except Exception:self.status.config(text='● BRIDGE YOK',fg='#ff9c9c')
@@ -107,7 +124,25 @@ class HiveApp:
     def save_limits(self):
         try:api('/api/settings',{'max_turns':self.maxturn.get(),'cooldown_seconds':self.cooldown.get()})
         except Exception:pass
+    def emergency_stop(self):
+        try:
+            api('/api/settings',{'enabled':False,'auto_send':False})
+            self.enabled.set(False);self.auto.set(False)
+            messagebox.showinfo('AI HIVE','Otomatik paylaşım ve gönderim durduruldu.')
+        except Exception as e:messagebox.showerror('AI HIVE',f'Acil durdurma başarısız: {e}')
+    def show_status(self):
+        try:
+            data=api('/api/status');agents=data.get('agents',[])
+            connected=sum(1 for a in agents if a.get('status')=='connected')
+            messagebox.showinfo('AI HIVE · Sistem durumu',
+                f'Yerel sunucu: 127.0.0.1:8765\\nEklenti oturumu: {len(agents)}\\nBağlı: {connected}\\n'
+                f'Beklemede / kopuk: {len(agents)-connected}\\nNot: Bu sürümde gerçek ping ölçümü bulunmuyor.')
+        except Exception as e:messagebox.showerror('AI HIVE',f'Bridge durumu alınamadı: {e}')
     def refresh(self):
+        if self._refresh_job is not None:
+            try:self.root.after_cancel(self._refresh_job)
+            except Exception:pass
+            self._refresh_job=None
         try:
             d=api('/api/status');self.status.config(text='● SİSTEM ÇEVRİMİÇİ',fg=GREEN)
             self.enabled.set(d['settings']['enabled']);self.auto.set(d['settings']['auto_send'])
@@ -135,7 +170,7 @@ class HiveApp:
                     self.feed.insert('end',m.get('text','')+'\n\n')
                 self.feed.see('end');self.feed.config(state='disabled')
         except Exception:self.status.config(text='● BRIDGE BAĞLANTISI YOK',fg='#ff9c9c')
-        self.root.after(1800,self.refresh)
+        self._refresh_job=self.root.after(1800,self.refresh)
     def edit_agent(self,agent):
         label=simpledialog.askstring('AI HIVE','Oturum etiketi:',initialvalue=agent.get('label',agent['site']),parent=self.root)
         if label is None:return
