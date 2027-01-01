@@ -14,7 +14,7 @@ Launch **AI HIVE** from your applications menu, or run:
 ai-hive
 ```
 
-The installer creates the application icon and desktop launcher. The native window talks only to the local bridge at `127.0.0.0:8765`.
+The installer creates the application icon and desktop launcher. The native window talks only to the local bridge at `127.0.0.1:8765`.
 
 ## Connect AI chat tabs
 
