@@ -3,9 +3,9 @@
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from collections import deque
-import json, threading, time, uuid
+import json, threading, time, uuid\nfrom pathlib import Path
 
-HOST, PORT = "127.0.0.1", 8765
+HOST, PORT = "127.0.0.1", 8765\nWEB_ROOT = Path(__file__).resolve().parent.parent / "web"
 lock = threading.RLock()
 agents, queues = {}, {}
 history = deque(maxlen=500)
@@ -55,7 +55,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "status": state, "last_seen": a["last_seen"],
                                 "label": profile.get("label", a["site"]),
                                 "role": profile.get("role", "Genel")})
-                return self.send(200, {"version": "1.5.0", "agents": out, "history": list(history),
+                return self.send(200, {"version": "1.6.0", "agents": out, "history": list(history),
                     "settings": settings, "active_turns": dict(turn_counts)})
         if p.path == "/api/poll":
             aid = parse_qs(p.query).get("id", [""])[0]
