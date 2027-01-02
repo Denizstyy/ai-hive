@@ -2,240 +2,317 @@
   "use strict";
 
   const host = location.hostname;
-  const site = host.includes("claude") ? "Claude"
-    : host.includes("gemini") ? "Gemini"
-    : host.includes("perplexity") ? "Perplexity" : "ChatGPT";
-  const makeId = () => crypto.randomUUID();
-  const storageKey = "ai-hive-id-" + site;
-  const turnKey = "ai-hive-turn-" + site;
-  const id = sessionStorage.getItem(storageKey) || makeId();
-  let turnId = sessionStorage.getItem(turnKey) || makeId();
-  sessionStorage.setItem(storageKey, id);
-  sessionStorage.setItem(turnKey, turnId);
+  const site = host.endsWith("claude.ai") ? "Claude"
+    : host === "gemini.google.com" ? "Gemini"
+    : host.endsWith("perplexity.ai") ? "Perplexity" : "ChatGPT";
 
-  const injectedTexts = new Set();
-  const pending = [];
+  // Everything that depends on a provider's page structure is in this table.
+  const PAGE = {
+    ChatGPT: {
+      composer: ['#prompt-textarea[contenteditable="true"]', "textarea#prompt-textarea"],
+      send: ['button[data-testid="send-button"]', 'button#composer-submit-button:not([data-testid="stop-button"])'],
+      stop: ['button[data-testid="stop-button"]'],
+      user: '[data-message-author-role="user"]',
+      assistant: '[data-message-author-role="assistant"]'
+    },
+    Claude: {
+      composer: ['.ProseMirror[contenteditable="true"]', '[contenteditable="true"][data-placeholder]'],
+      send: ['button[aria-label="Send message" i]', 'button[aria-label*="Mesaj gönder" i]',
+             'button[aria-label*="Mesajı gönder" i]', 'fieldset button[type="submit"]'],
+      stop: ['button[aria-label*="Stop response" i]', 'button[aria-label*="Yanıtı durdur" i]',
+             '[data-is-streaming="true"]'],
+      user: '[data-testid="user-message"]',
+      assistant: '.font-claude-response, .font-claude-message, [data-testid="chat-message-content"]'
+    },
+    Gemini: {
+      composer: ['rich-textarea .ql-editor[contenteditable="true"]', 'rich-textarea [contenteditable="true"]'],
+      send: ['button.send-button:not(.stop)', 'button[aria-label*="Send message" i]',
+             'button[aria-label*="Mesaj gönder" i]'],
+      stop: ["button.send-button.stop", 'button[aria-label*="Stop response" i]',
+             'button[aria-label*="Yanıtı durdur" i]'],
+      user: "user-query",
+      assistant: "message-content, .model-response-text"
+    },
+    Perplexity: {
+      composer: ["#ask-input", 'textarea[placeholder]', '[contenteditable="true"][role="textbox"]'],
+      send: ['button[data-testid="submit-button"]', 'button[aria-label="Submit" i]', 'button[aria-label="Gönder" i]'],
+      stop: ['button[data-testid="stop-generating-response-button"]', 'button[aria-label*="Stop" i]',
+             'button[aria-label*="Durdur" i]'],
+      user: '[data-testid="user-query"], [data-testid="query"], h1[class*="query"], div[class*="group/query"]',
+      assistant: '[id^="markdown-content-"], [data-testid="answer"]'
+    }
+  }[site];
+
+  const STABLE_MS = 3000;
+  const SEND_MS = 25000;
+  const NO_ANSWER_MS = 180000;
+  const ANSWER_MS = 870000;
+  const ID_KEY = "ai-hive-id-" + site;
+
+  let id = sessionStorage.getItem(ID_KEY) || crypto.randomUUID();
+  let fresh = true;       // this page was just loaded
+  let job = null;         // a message from AI HIVE on its way into the page
+  let active = null;      // a question whose answer is being followed
   let busy = false;
-  let scanTimer = 0;
-  let lastRegister = 0;
+  let lastReport = 0;
+  let lastReported = "";
 
-  const request = (path, data = {}, query = {}) =>
-    browser.runtime.sendMessage({ type: "AI_HIVE_REQUEST", path, data, query });
-
-  async function post(path, data) {
-    try { return await request(path, data); }
-    catch (error) {
-      console.warn("[AI HIVE] Bridge request failed:", path, error);
-      return null;
-    }
-  }
-
-  function nodesFor(role) {
-    const selectors = {
-      ChatGPT: {
-        user: '[data-message-author-role="user"]',
-        assistant: '[data-message-author-role="assistant"]'
-      },
-      Claude: {
-        user: '[data-testid="user-message"], [data-testid="chat-message"][data-message-author="human"]',
-        assistant: '[data-testid="chat-message-content"]'
-      },
-      Gemini: {
-        user: 'user-query, .query-text, [data-test-id="user-query"]',
-        assistant: 'message-content'
-      },
-      Perplexity: {
-        user: '[data-testid="query"], [data-testid="user-query"]',
-        assistant: '[data-testid="answer"]'
-      }
-    };
-    return [...document.querySelectorAll(selectors[site][role])];
-  }
-
-  function scan() {
-    for (const role of ["user", "assistant"]) {
-      for (const node of nodesFor(role).slice(-8)) {
-        const text = (node.innerText || "").trim();
-        if (text.length < 2 || text.startsWith("[AI HIVE")) continue;
-        if (injectedTexts.has(text)) {
-          injectedTexts.delete(text);
-          node.dataset.hiveSent = role + "|" + text;
-          continue;
-        }
-        const marker = role + "|" + text;
-        if (node.dataset.hiveSent === marker) continue;
-        if (node.dataset.hiveCandidate !== marker) {
-          node.dataset.hiveCandidate = marker;
-          continue;
-        }
-        node.dataset.hiveSent = marker;
-        if (role === "user") {
-          turnId = makeId();
-          sessionStorage.setItem(turnKey, turnId);
-        }
-        post("/api/response", {
-          id, site, role, text,
-          event_id: site + "-" + makeId(),
-          turn_id: turnId
-        });
+  const visible = element => element.isConnected && element.getClientRects().length > 0;
+  const first = (selectors, test = () => true) => {
+    for (const selector of selectors) {
+      for (const element of document.querySelectorAll(selector)) {
+        if (visible(element) && test(element)) return element;
       }
     }
-  }
-
-  function composer() {
-    const selectors = {
-      ChatGPT: ['#prompt-textarea', '[contenteditable="true"][data-testid="prompt-textarea"]'],
-      Claude: ['[contenteditable="true"].ProseMirror', '[contenteditable="true"][data-placeholder]'],
-      Gemini: ['rich-textarea [contenteditable="true"]', '[contenteditable="true"][aria-label]'],
-      Perplexity: ['textarea', '[contenteditable="true"]']
-    };
-    for (const selector of selectors[site]) {
-      const element = document.querySelector(selector);
-      if (element && element.isConnected && !element.hasAttribute("disabled")) return element;
-    }
     return null;
+  };
+  const composer = () => first(PAGE.composer, element => !element.disabled);
+  const sendButton = () => first(PAGE.send, button =>
+    !button.disabled && button.getAttribute("aria-disabled") !== "true");
+  const generating = () => first(PAGE.stop) !== null;
+  const isField = element => "value" in element && element.tagName === "TEXTAREA";
+  const draft = element => (isField(element) ? element.value : element.innerText) || "";
+  // Editors and message bubbles differ in whitespace and in Markdown marks.
+  const letters = text => (text || "").normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "");
+  const sameText = (a, b) => a.replace(/\s+/g, "") === b.replace(/\s+/g, "");
+  const textOf = node => (node?.innerText || "").trim();
+  const outermost = nodes => nodes.filter(node => !nodes.some(other => other !== node && other.contains(node)));
+  const users = () => outermost([...document.querySelectorAll(PAGE.user)]);
+  const answers = () => outermost([...document.querySelectorAll(PAGE.assistant)]);
+
+  async function request(path, data, query) {
+    const reply = await browser.runtime.sendMessage({ type: "AI_HIVE_REQUEST", path, data, query });
+    if (!reply?.ok) throw new Error(reply?.error || "no reply");
+    return reply.result;
+  }
+  const deliver = (turnId, state, reason = "") =>
+    request("/api/delivery", { id, turn_id: turnId, state, reason }).catch(() => {});
+
+  function readiness() {
+    if (!navigator.onLine) return [false, "İnternet bağlantısı yok"];
+    const element = composer();
+    if (!element) return [false, "Sohbet kutusu bulunamadı; oturum açman gerekebilir"];
+    if (!job && draft(element).trim()) return [true, "Sohbet kutusunda gönderilmemiş bir taslak var"];
+    return [true, ""];
   }
 
-  function readComposer(element) {
-    return element.tagName === "TEXTAREA" || element.tagName === "INPUT"
-      ? element.value : element.innerText;
+  async function report() {
+    const [ready, detail] = readiness();
+    const activity = active || job || generating() ? "generating" : "idle";
+    const summary = [ready, detail, activity].join("|");
+    if (!fresh && summary === lastReported && Date.now() - lastReport < 4000) return ready;
+    await request("/api/register", {
+      id, site, ready, detail, activity, fresh, version: browser.runtime.getManifest().version
+    });
+    fresh = false;
+    lastReported = summary;
+    lastReport = Date.now();
+    return ready;
   }
 
-  function sendButton() {
-    const selectors = {
-      ChatGPT: ['button[data-testid="send-button"]'],
-      Claude: ['button[aria-label*="Send"]', 'button[aria-label*="Gönder"]'],
-      Gemini: ['button[aria-label*="Send"]', 'button[aria-label*="Gönder"]'],
-      Perplexity: ['button[aria-label*="Submit"]', 'button[aria-label*="Send"]']
-    };
-    for (const selector of selectors[site]) {
-      const button = document.querySelector(selector);
-      if (button && !button.disabled && button.getAttribute("aria-disabled") !== "true") return button;
-    }
-    return null;
-  }
-
-  function fill(element, value) {
+  // -- sending ---------------------------------------------------------------
+  function selectAll(element) {
     element.focus();
-    if (element.tagName === "TEXTAREA" || element.tagName === "INPUT") {
-      const proto = element.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-      if (setter) setter.call(element, value);
-      else element.value = value;
-      element.dispatchEvent(new Event("input", { bubbles: true }));
-    } else {
-      element.replaceChildren();
-      const paragraph = document.createElement("p");
-      paragraph.textContent = value;
-      element.appendChild(paragraph);
-      element.dispatchEvent(new InputEvent("input", {
-        bubbles: true, inputType: "insertText", data: value
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  const FILLERS = [
+    (element, text) => {          // rich editors turn a paste into paragraphs
+      if (isField(element)) return;
+      selectAll(element);
+      // Firefox fills synthetic clipboard events from these two fields only.
+      element.dispatchEvent(new ClipboardEvent("paste", {
+        dataType: "text/plain", data: text, bubbles: true, cancelable: true
       }));
-    }
-    injectedTexts.add(value);
-  }
-
-  async function processPending() {
-    const item = pending[0];
-    if (!item) return;
-    const element = composer();
-    if (!element) return;
-
-    const current = (readComposer(element) || "").trim();
-    if (item.state === "queued") {
-      if (current) return;
-      turnId = item.turnId || turnId;
-      sessionStorage.setItem(turnKey, turnId);
-      fill(element, item.text);
-      item.state = "filled";
-      item.startedAt = Date.now();
-      return;
-    }
-
-    if (item.state === "filled") {
-      if (current !== item.text.trim()) {
-        console.warn("[AI HIVE] Draft changed by user; leaving it untouched and cancelling this queued send.");
-        pending.shift();
+    },
+    (element, text) => {
+      if (isField(element)) {
+        element.focus();
+        element.select();
+        document.execCommand("insertText", false, text);
         return;
       }
+      selectAll(element);
+      document.execCommand("delete");
+      text.split("\n").forEach((line, index) => {
+        if (index) document.execCommand("insertParagraph");
+        if (line) document.execCommand("insertText", false, line);
+      });
+    },
+    (element, text) => {
+      element.focus();
+      if (isField(element)) {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(element, text);
+      } else {
+        element.replaceChildren(...text.split("\n").map(line => {
+          const paragraph = document.createElement("p");
+          paragraph.append(line || document.createElement("br"));
+          return paragraph;
+        }));
+      }
+      element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+    }
+  ];
+
+  function follow(turnId, source, text) {
+    const shown = users();
+    return {
+      turnId, source, text, eventId: crypto.randomUUID(), startedAt: Date.now(),
+      baseUsers: shown.length, baseLastUser: textOf(shown.at(-1)), baseAnswers: answers().length,
+      answer: "", changedAt: Date.now(), answering: false, posted: source !== "web"
+    };
+  }
+
+  function failJob(reason) {
+    deliver(job.turnId, "failed", reason);
+    job = null;
+  }
+
+  function stepJob() {
+    const element = composer();
+    if (Date.now() - job.startedAt > SEND_MS) {
+      return failJob(job.phase === "sent" ? "Site mesajı kabul etmedi" : "Gönder düğmesi bulunamadı; metin kutuda bırakıldı");
+    }
+    if (!element) return undefined;
+    const current = draft(element);
+    if (job.phase === "fill") {
+      if (sameText(current, job.text)) {
+        job.phase = "send";
+        job.waited = 0;
+      } else if (current.trim() && !job.filled) {
+        return failJob("Sohbet kutusunda gönderilmemiş bir taslak var");
+      } else if (job.filler < FILLERS.length) {
+        job.filled = true;
+        FILLERS[job.filler++](element, job.text);
+        return undefined;
+      } else {
+        return failJob("Metin sohbet kutusuna yazılamadı");
+      }
+    }
+    if (job.phase === "send") {
+      if (!sameText(current, job.text)) return failJob("Taslak değiştirildiği için gönderilmedi");
       const button = sendButton();
-      if (!button) {
-        if (Date.now() - item.startedAt > 20000) {
-          console.warn("[AI HIVE] Send button was unavailable. Text was left in the composer.");
-          pending.shift();
-        }
+      if (!button && ++job.waited < 5) return undefined;
+      job.follow = follow(job.turnId, "hive", job.text);
+      job.phase = "sent";
+      if (button) button.click();
+      else element.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
+      }));
+      return undefined;
+    }
+    if (job.phase === "sent" && !sameText(current, job.text)) {
+      active = job.follow;
+      job = null;
+      deliver(active.turnId, "submitted");
+    }
+    return undefined;
+  }
+
+  // -- following the answer --------------------------------------------------
+  function currentAnswer() {
+    const shown = users();
+    const replies = answers();
+    if (!shown.length) return textsOf(replies.slice(active.baseAnswers));
+    const question = shown.at(-1);
+    const isNew = shown.length > active.baseUsers || textOf(question) !== active.baseLastUser;
+    const sent = letters(active.text).slice(0, 40);
+    if (!isNew || !letters(textOf(question)).includes(sent)) return null;
+    return textsOf(replies.filter(node =>
+      question.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING));
+  }
+  const textsOf = nodes => nodes.map(textOf).filter(Boolean).join("\n\n");
+
+  async function stepActive() {
+    const now = Date.now();
+    const answer = currentAnswer();
+    if (active.source === "web" && !active.posted) {
+      if (answer === null) {
+        if (now - active.startedAt > SEND_MS) active = null;    // it was never sent
         return;
       }
-      button.click();
-      item.state = "submitted";
-      item.startedAt = Date.now();
-      return;
+      await request("/api/response", {
+        id, site, role: "user", text: active.text, turn_id: active.turnId, event_id: active.turnId + "-user"
+      });
+      active.posted = true;
     }
-
-    if (item.state === "submitted") {
-      if (!current) {
-        pending.shift();
-      } else if (Date.now() - item.startedAt > 20000) {
-        console.warn("[AI HIVE] Could not confirm that the provider accepted the message; not sending it again.");
-        pending.shift();
-      }
+    if ((answer || "") !== active.answer) {
+      active.answer = answer || "";
+      active.changedAt = now;
+    }
+    if (active.answer && !active.answering) {
+      active.answering = true;
+      deliver(active.turnId, "answering");
+    }
+    const working = generating();
+    if (active.answer && !working && now - active.changedAt >= STABLE_MS) {
+      await request("/api/response", {
+        id, site, role: "assistant", text: active.answer, turn_id: active.turnId, event_id: active.eventId
+      });
+      active = null;
+    } else if (now - active.startedAt > ANSWER_MS ||
+               (!active.answer && !working && now - active.startedAt > NO_ANSWER_MS)) {
+      deliver(active.turnId, "failed", "Yanıt sayfada bulunamadı; sekmeyi kontrol et");
+      active = null;
     }
   }
 
-  async function poll() {
-    if (busy || pending.length || document.visibilityState !== "visible") return;
+  // Messages that the person sends on the provider's own page. Old messages of
+  // a conversation that is merely opened are never collected.
+  function personSends() {
+    if (job || (active && !active.answer)) return;
+    if (active) {             // the page is moving on, so this answer is complete
+      request("/api/response", {
+        id, site, role: "assistant", text: active.answer, turn_id: active.turnId, event_id: active.eventId
+      }).catch(() => {});
+      active = null;
+    }
     const element = composer();
-    if (!element || (readComposer(element) || "").trim()) return;
+    const text = element ? draft(element).trim() : "";
+    if (text) active = follow(crypto.randomUUID(), "web", text);
+  }
+  document.addEventListener("keydown", event => {
+    if (event.isTrusted && event.key === "Enter" && !event.shiftKey && !event.isComposing &&
+        composer()?.contains(event.target)) personSends();
+  }, true);
+  document.addEventListener("click", event => {
+    if (event.isTrusted && event.target instanceof Element && sendButton()?.contains(event.target)) personSends();
+  }, true);
+
+  async function tick() {
+    if (busy) return;
     busy = true;
     try {
-      const result = await request("/api/poll", {}, { id });
-      if (!result.settings?.enabled || !result.settings?.auto_send) return;
-      for (const message of (result.messages || [])) {
-        if (typeof message.text !== "string" || !message.text.trim()) continue;
-        pending.push({ text: message.text, turnId: message.turn_id || turnId, state: "queued" });
+      if (job) stepJob();
+      else if (active) await stepActive();
+      const ready = await report();
+      if (ready && !job && !active && !generating() && !draft(composer()).trim()) {
+        const { messages = [] } = await request("/api/poll", undefined, { id });
+        const message = messages[0];
+        if (message?.text) {
+          job = { turnId: message.turn_id, text: message.text.trim(), phase: "fill", filler: 0, startedAt: Date.now() };
+          stepJob();
+        }
       }
-    } catch (error) {
-      console.warn("[AI HIVE] Poll failed:", error);
+    } catch {
+      // The bridge is closed or not paired yet. State is kept; the next tick retries.
     } finally {
       busy = false;
     }
   }
 
-  async function heartbeat() {
-    const now = Date.now();
-    if (now - lastRegister < 10000) return;
-    lastRegister = now;
-    await post("/api/register", { id, site });
-  }
-
-  function scheduleScan() {
-    if (scanTimer) return;
-    scanTimer = setTimeout(() => {
-      scanTimer = 0;
-      scan();
-    }, 250);
-  }
-
-  const observer = new MutationObserver(scheduleScan);
-  observer.observe(document.documentElement, { childList: true, subtree: true });
-
-  heartbeat();
-  scan();
-  setInterval(heartbeat, 4000);
-  setInterval(() => {
-    if (document.visibilityState === "visible") {
-      scan();
-      processPending();
-      poll();
-    }
-  }, 900);
-
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      heartbeat();
-      scheduleScan();
+  const port = browser.runtime.connect({ name: "ai-hive" });
+  port.onMessage.addListener(message => {
+    if (message.type === "welcome") {
+      id = message.id;
+      sessionStorage.setItem(ID_KEY, id);
+    } else if (message.type === "tick") {
+      tick();
     }
   });
-
-  console.info("[AI HIVE] Connector active:", site);
+  port.postMessage({ type: "hello", id });
 })();
