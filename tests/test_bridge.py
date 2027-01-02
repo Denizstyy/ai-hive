@@ -1,163 +1,335 @@
-import json, os, sys, threading, unittest, urllib.error, urllib.request
-from http.server import ThreadingHTTPServer
+"""HTTP API of the bridge."""
+import http.client
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "bridge"))
-import server
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "bridge"))
+import server  # noqa: E402
 
-class BridgeApiTests(unittest.TestCase):
+EXTENSION = {"Origin": "moz-extension://test-profile-id"}
+
+
+class BridgeCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
-        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
-        cls.thread.start()
-        cls.base = "http://127.0.0.1:%d" % cls.httpd.server_address[1]
+        cls.httpd = server.Server(("127.0.0.1", 0), server.Handler)
+        cls.port = cls.httpd.server_address[1]
+        threading.Thread(target=cls.httpd.serve_forever, args=(0.05,), daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
         cls.httpd.shutdown()
         cls.httpd.server_close()
-        cls.thread.join(timeout=2)
 
     def setUp(self):
-        with server.lock:
-            server.agents.clear()
-            server.queues.clear()
-            server.history.clear()
-            server.seen_events.clear()
-            server.turn_counts.clear()
-            server.rr_index = 0
-            server.settings.clear()
-            server.settings.update({
-                "enabled": True, "auto_send": True, "max_turns": 6,
-                "cooldown_seconds": 4, "mode": "broadcast",
-                "selected": [], "agent_profiles": {}
-            })
+        self.hub = server.hub = server.Hub()
 
-    def request(self, path, data=None, method=None, headers=None):
-        body = None if data is None else json.dumps(data).encode()
-        req = urllib.request.Request(
-            self.base + path, data=body, method=method,
-            headers={"Content-Type": "application/json", **(headers or {})}
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=3) as response:
-                raw = response.read()
-                return response.status, response.headers, json.loads(raw) if raw else {}
-        except urllib.error.HTTPError as exc:
-            raw = exc.read()
-            return exc.code, exc.headers, json.loads(raw) if raw else {}
+    def request(self, path, data=None, method=None, headers=None, raw=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        body = raw if raw is not None else None if data is None else json.dumps(data)
+        connection.request(method or ("GET" if body is None else "POST"), path, body, headers or {})
+        response = connection.getresponse()
+        content = response.read()
+        connection.close()
+        return response.status, response.headers, json.loads(content) if content else {}
 
-    def register(self, aid, site):
-        status, _, body = self.request("/api/register", {"id": aid, "site": site})
-        self.assertEqual(status, 200)
+    def post(self, path, data, expected=200):
+        status, _, body = self.request(path, data)
+        self.assertEqual(status, expected, body)
         return body
 
-    def test_status_returns_version_and_empty_agents(self):
-        status, _, body = self.request("/api/status")
-        self.assertEqual(status, 200)
-        with open(os.path.join(ROOT, "VERSION"), encoding="utf-8") as version_file:
-            self.assertEqual(body["version"], version_file.read().strip())
-        self.assertEqual(body["agents"], [])
+    def register(self, aid, site, **extra):
+        return self.post("/api/register", {"id": aid, "site": site, **extra})
 
-    def test_broadcast_delivers_to_registered_agents(self):
+    def poll(self, aid):
+        return self.request(f"/api/poll?id={aid}")[2]["messages"]
+
+    def status(self):
+        return self.request("/api/status")[2]
+
+    def state(self, turn_id, aid):
+        return self.hub.turns[turn_id]["recipients"][aid]["state"]
+
+    def reply(self, aid, site, text, turn_id):
+        return self.post("/api/response", {"id": aid, "site": site, "role": "assistant", "text": text,
+                                           "turn_id": turn_id})
+
+
+class SendingTests(BridgeCase):
+    def test_status_reports_the_version(self):
+        body = self.status()
+        self.assertEqual(body["version"], (ROOT / "VERSION").read_text().strip())
+        self.assertEqual((body["agents"], body["history"], body["turns"]), ([], [], []))
+
+    def test_unchanged_history_is_not_sent_again(self):
+        rev = self.status()["rev"]
+        self.assertNotIn("history", self.request(f"/api/status?since={rev}")[2])
+        self.register("a", "Claude")
+        self.post("/api/broadcast", {"text": "x"})
+        self.assertIn("history", self.request(f"/api/status?since={rev}")[2])
+
+    def test_targets_receive_the_text_unchanged(self):
+        for aid, site in (("a", "ChatGPT"), ("b", "Claude"), ("c", "Gemini")):
+            self.register(aid, site)
+        result = self.post("/api/broadcast", {"text": "Karşılaştır", "targets": ["a", "b"]})
+        self.assertEqual(result["recipients"], 2)
+        self.assertEqual([m["text"] for m in self.poll("a")], ["Karşılaştır"])
+        self.assertEqual(self.poll("c"), [])
+
+    def test_disconnected_and_logged_out_tabs_are_not_targets(self):
+        self.register("old", "ChatGPT")
+        self.hub.agents["old"]["last_seen"] -= 60
+        self.register("login", "Claude", ready=False, detail="oturum aç")
+        result = self.post("/api/broadcast", {"text": "x"})
+        self.assertEqual((result["ok"], result["recipients"]), (False, 0))
+        agents = {a["id"]: a for a in self.status()["agents"]}
+        self.assertEqual((agents["old"]["status"], agents["login"]["status"]), ("disconnected", "not_ready"))
+        self.assertFalse(agents["old"]["online"] or agents["login"]["online"])
+        self.assertEqual(self.status()["history"], [])
+
+    def test_closed_tab_is_disconnected_at_once(self):
+        self.register("a", "Claude")
+        self.post("/api/unregister", {"id": "a"})
+        self.assertEqual(self.status()["agents"][0]["status"], "disconnected")
+
+    def test_task_goes_through_its_states(self):
+        self.register("a", "Claude")
+        turn = self.post("/api/broadcast", {"text": "x"})["turn_id"]
+        self.assertEqual(self.state(turn, "a"), "queued")
+        self.poll("a")
+        self.assertEqual(self.state(turn, "a"), "delivering")
+        self.post("/api/delivery", {"id": "a", "turn_id": turn, "state": "submitted"})
+        self.assertEqual(self.state(turn, "a"), "submitted")
+        self.reply("a", "Claude", "yanıt", turn)
+        self.assertEqual(self.state(turn, "a"), "answered")
+        self.assertEqual(self.hub.turns[turn]["recipients"]["a"]["answers"], ["yanıt"])
+
+    def test_silent_failures_become_visible(self):
+        self.register("a", "Claude")
+        self.register("b", "Gemini")
+        turn = self.post("/api/broadcast", {"text": "x"})["turn_id"]
+        self.poll("a")
+        for entry in self.hub.turns[turn]["recipients"].values():
+            entry["updated"] -= 200
+        self.hub.agents["b"]["last_seen"] -= 200
+        self.assertEqual(len([e for e in self.status()["events"] if e["level"] == "error"]), 2)
+        self.assertEqual((self.state(turn, "a"), self.state(turn, "b")), ("failed", "failed"))
+        self.register("b", "Gemini")
+        self.assertEqual(self.poll("b"), [], "a message reported as failed must not be sent later")
+
+    def test_reloaded_tab_fails_its_running_task(self):
+        self.register("a", "Claude")
+        turn = self.post("/api/broadcast", {"text": "x"})["turn_id"]
+        self.poll("a")
+        self.register("a", "Claude", fresh=True)
+        self.assertEqual(self.state(turn, "a"), "failed")
+
+    def test_queue_is_kept_while_sending_is_paused(self):
+        self.register("a", "ChatGPT")
+        self.post("/api/broadcast", {"text": "bekle"})
+        self.post("/api/settings", {"enabled": False})
+        self.assertEqual(self.poll("a"), [])
+        self.post("/api/settings", {"enabled": True})
+        self.assertEqual(len(self.poll("a")), 1)
+
+    def test_cancel_clears_the_queue_and_stops_relaying(self):
+        self.register("a", "Claude")
+        self.post("/api/settings", {"auto_send": True})
+        turn = self.post("/api/broadcast", {"text": "x"})["turn_id"]
+        self.assertEqual(self.post("/api/cancel", {})["cancelled"], 1)
+        self.assertEqual((self.poll("a"), self.state(turn, "a")), ([], "cancelled"))
+        self.assertFalse(self.hub.settings["auto_send"])
+
+    def test_modes_without_explicit_targets(self):
         self.register("a", "ChatGPT")
         self.register("b", "Claude")
-        status, _, body = self.request("/api/broadcast", {"text": "Compare these ideas"})
-        self.assertEqual(status, 200)
-        self.assertEqual(body["recipients"], 2)
-        status, _, poll = self.request("/api/poll?id=a")
-        self.assertEqual(status, 200)
-        self.assertEqual(poll["messages"][0]["text"], "[AI HIVE ortak görev]\nCompare these ideas")
+        self.post("/api/settings", {"mode": "selected", "selected": ["b"]})
+        self.assertEqual(self.post("/api/broadcast", {"text": "x"})["recipients"], 1)
+        self.assertEqual((len(self.poll("a")), len(self.poll("b"))), (0, 1))
+        self.post("/api/settings", {"mode": "round_robin"})
+        for _ in range(2):
+            self.post("/api/broadcast", {"text": "x"})
+        self.assertEqual((len(self.poll("a")), len(self.poll("b"))), (1, 1))
+        self.post("/api/settings", {"mode": "manual"})
+        self.assertEqual(self.post("/api/broadcast", {"text": "x"})["recipients"], 0)
 
-    def test_poll_preserves_messages_while_automation_is_paused(self):
+    def test_mention_overrides_targets(self):
+        for aid, site in (("a", "ChatGPT"), ("b", "Claude")):
+            self.register(aid, site)
+        self.post("/api/broadcast", {"text": "@claude İncele", "targets": ["a"]})
+        self.assertEqual(self.poll("a"), [])
+        self.assertEqual(self.poll("b")[0]["text"], "İncele")
+
+    def test_email_address_is_not_a_mention(self):
         self.register("a", "ChatGPT")
-        self.request("/api/broadcast", {"text": "Keep this queued"})
-        self.request("/api/settings", {"enabled": False})
-        _, _, paused = self.request("/api/poll?id=a")
-        self.assertEqual(paused["messages"], [])
-        self.request("/api/settings", {"enabled": True})
-        _, _, resumed = self.request("/api/poll?id=a")
-        self.assertEqual(len(resumed["messages"]), 1)
-        self.assertIn("Keep this queued", resumed["messages"][0]["text"])
+        self.post("/api/broadcast", {"text": "ali@claude.ai adresine yaz"})
+        self.assertEqual(self.poll("a")[0]["text"], "ali@claude.ai adresine yaz")
 
-    def test_selected_mode_only_targets_selected_agents(self):
-        self.register("a", "ChatGPT")
-        self.register("b", "Claude")
-        self.request("/api/settings", {"mode": "selected", "selected": ["b"]})
-        _, _, body = self.request("/api/broadcast", {"text": "Only selected"})
-        self.assertEqual(body["recipients"], 1)
-        _, _, a = self.request("/api/poll?id=a")
-        _, _, b = self.request("/api/poll?id=b")
-        self.assertEqual(a["messages"], [])
-        self.assertEqual(len(b["messages"]), 1)
+    def test_role_is_added_and_follows_the_provider(self):
+        self.register("a", "Claude")
+        self.post("/api/agent/profile", {"id": "a", "label": "Eleştirmen", "role": "Hata bul"})
+        self.register("new-tab", "Claude")
+        self.post("/api/broadcast", {"text": "x", "targets": ["new-tab"]})
+        self.assertEqual(self.poll("new-tab")[0]["text"], "[Görevin: Hata bul]\n\nx")
+        self.assertEqual({a["label"] for a in self.status()["agents"]}, {"Eleştirmen"})
 
-    def test_assistant_message_forwards_to_other_agent(self):
-        self.register("a", "ChatGPT")
-        self.register("b", "Claude")
-        status, _, body = self.request("/api/response", {
-            "id": "a", "site": "ChatGPT", "role": "assistant",
-            "text": "Here is the answer", "event_id": "event-1", "turn_id": "turn-1"
-        })
-        self.assertEqual(status, 200)
-        self.assertTrue(body["forwarded"])
-        _, _, poll = self.request("/api/poll?id=b")
-        self.assertEqual(len(poll["messages"]), 1)
-        self.assertIn("Here is the answer", poll["messages"][0]["text"])
-
-    def test_duplicate_event_is_not_added_twice(self):
-        self.register("a", "ChatGPT")
-        payload = {
-            "id": "a", "site": "ChatGPT", "role": "user",
-            "text": "hello", "event_id": "same-event"
-        }
-        self.request("/api/response", payload)
-        self.request("/api/response", payload)
-        _, _, status = self.request("/api/status")
-        self.assertEqual(len(status["history"]), 1)
-
-    def test_settings_are_clamped(self):
-        _, _, body = self.request("/api/settings", {"max_turns": 99, "cooldown_seconds": 0})
-        self.assertEqual(body["settings"]["max_turns"], 20)
-        self.assertEqual(body["settings"]["cooldown_seconds"], 2)
-
-    def test_options_preflight_has_no_body_and_allows_extension(self):
-        status, headers, body = self.request(
-            "/api/register", method="OPTIONS",
-            headers={"Origin": "moz-extension://unit-test"}
-        )
-        self.assertEqual(status, 204)
-        self.assertEqual(headers.get("Access-Control-Allow-Origin"), "moz-extension://unit-test")
-        self.assertEqual(body, {})
+    def test_evaluation_needs_two_answers(self):
+        for aid, site in (("a", "ChatGPT"), ("b", "Claude")):
+            self.register(aid, site)
+        turn = self.post("/api/broadcast", {"text": "2+2?"})["turn_id"]
+        self.reply("a", "ChatGPT", "dört", turn)
+        self.post("/api/evaluate", {"turn_id": turn, "agent_id": "b"}, 400)
+        self.reply("b", "Claude", "beş", turn)
+        self.poll("b")
+        self.post("/api/evaluate", {"turn_id": turn, "agent_id": "b"})
+        text = self.poll("b")[0]["text"]
+        for part in ("2+2?", "dört", "beş"):
+            self.assertIn(part, text)
 
 
-    def test_extension_requires_handshake_token(self):
-        origin = {"Origin": "moz-extension://test-profile-id"}
-        status, _, _ = self.request("/api/register", {"id": "a", "site": "ChatGPT"}, headers=origin)
-        self.assertEqual(status, 403)
-        headers = {**origin, "X-AI-HIVE-Token": server.SESSION_TOKEN}
-        status, _, _ = self.request("/api/register", {"id": "a", "site": "ChatGPT"}, headers=headers)
-        self.assertEqual(status, 200)
-
-    def test_untrusted_origin_is_rejected(self):
-        status, _, _ = self.request("/api/status", headers={"Origin": "https://evil.example"})
-        self.assertEqual(status, 403)
-
-    def test_direct_mention_targets_only_named_provider(self):
+class RelayTests(BridgeCase):
+    def setUp(self):
+        super().setUp()
         self.register("a", "ChatGPT")
         self.register("b", "Claude")
-        self.register("c", "Gemini")
-        _, _, body = self.request("/api/broadcast", {"text": "@claude Review this"})
-        self.assertEqual(body["recipients"], 1)
-        _, _, a = self.request("/api/poll?id=a")
-        _, _, b = self.request("/api/poll?id=b")
-        self.assertEqual(a["messages"], [])
-        self.assertEqual(len(b["messages"]), 1)
-        self.assertIn("Review this", b["messages"][0]["text"])
 
-    def test_unknown_route_returns_404(self):
-        status, _, _ = self.request("/api/not-a-route")
-        self.assertEqual(status, 404)
+    def test_answers_are_not_relayed_by_default(self):
+        self.assertFalse(self.reply("a", "ChatGPT", "yanıt", "t")["forwarded"])
+        self.assertEqual(self.poll("b"), [])
+
+    def test_relay_when_enabled(self):
+        self.post("/api/settings", {"auto_send": True})
+        self.assertTrue(self.reply("a", "ChatGPT", "yanıt", "t")["forwarded"])
+        self.assertIn("yanıt", self.poll("b")[0]["text"])
+
+    def test_cooldown_is_reported_truthfully(self):
+        self.post("/api/settings", {"auto_send": True})
+        self.reply("a", "ChatGPT", "bir", "t")
+        self.assertFalse(self.reply("a", "ChatGPT", "iki", "t")["forwarded"])
+
+    def test_turn_limit_ends_a_loop(self):
+        self.post("/api/settings", {"auto_send": True, "max_turns": 2})
+        sent = []
+        for index in range(4):
+            self.hub.agents["a"]["last_forward"] = 0
+            sent.append(self.reply("a", "ChatGPT", f"yanıt {index}", "t")["forwarded"])
+        self.assertEqual(sent, [True, True, False, False])
+
+    def test_duplicate_event_is_ignored(self):
+        event = {"id": "a", "site": "ChatGPT", "role": "user", "text": "selam", "event_id": "e"}
+        self.post("/api/response", event)
+        self.assertTrue(self.post("/api/response", event)["duplicate"])
+        self.assertEqual(len(self.status()["history"]), 1)
+
+
+class InputTests(BridgeCase):
+    def test_settings_are_limited_and_checked(self):
+        body = self.post("/api/settings", {"max_turns": 99, "cooldown_seconds": 0})
+        self.assertEqual((body["settings"]["max_turns"], body["settings"]["cooldown_seconds"]), (20, 2))
+        for bad in ({"max_turns": "x"}, {"cooldown_seconds": "nan"}, {"enabled": "no"}, {"mode": "?"},
+                    {"selected": 3}):
+            self.post("/api/settings", bad, 400)
+
+    def test_malformed_requests(self):
+        for raw in ("{", "[1]", "\xff"):
+            self.assertEqual(self.request("/api/settings", raw=raw)[0], 400)
+        self.assertEqual(self.request("/api/settings", method="POST",
+                                      headers={"Content-Length": "99999999"})[0], 413)
+        self.post("/api/broadcast", {"text": "  "}, 400)
+        self.assertEqual(self.request("/api/none")[0], 404)
+        self.post("/api/none", {}, 404)
+
+
+class AccessTests(BridgeCase):
+    def test_web_pages_are_rejected(self):
+        for headers in ({"Origin": "https://evil.example"}, {"Origin": "null"}, {"Host": "evil.example"},
+                        {"Sec-Fetch-Site": "cross-site"}, {"X-AI-HIVE-Token": "x" * 43}):
+            self.assertEqual(self.request("/api/status", headers=headers)[0], 403, headers)
+            self.assertEqual(self.request("/api/broadcast", {"text": "x"}, headers=headers)[0], 403, headers)
+
+    def test_dashboard_can_post(self):
+        origin = {"Origin": f"http://127.0.0.1:{self.port}"}
+        self.assertEqual(self.request("/api/settings", {"max_turns": 3}, headers=origin)[0], 200)
+
+    def test_extension_needs_the_token_and_gets_few_rights(self):
+        data = {"id": "a", "site": "Claude"}
+        self.assertEqual(self.request("/api/register", data, headers=EXTENSION)[0], 403)
+        trusted = {**EXTENSION, "X-AI-HIVE-Token": self.hub.token}
+        self.assertEqual(self.request("/api/register", data, headers=trusted)[0], 200)
+        self.assertEqual(self.request("/api/status", headers=trusted)[0], 404)
+        self.assertEqual(self.request("/api/broadcast", {"text": "x"}, headers=trusted)[0], 404)
+
+    def test_preflight(self):
+        status, headers, _ = self.request("/api/register", method="OPTIONS", headers=EXTENSION)
+        self.assertEqual((status, headers["Access-Control-Allow-Origin"]), (204, EXTENSION["Origin"]))
+        self.assertIsNone(self.request("/api/register", method="OPTIONS",
+                                       headers={"Origin": "https://evil.example"})[1]["Access-Control-Allow-Origin"])
+
+    def test_pairing_needs_the_persons_consent(self):
+        def pair():
+            return self.request("/api/pair", {}, headers=EXTENSION)[2]
+        self.assertEqual(pair(), {"status": "pending"})
+        self.assertEqual(self.status()["pairing"], [EXTENSION["Origin"]])
+        decision = {"origin": EXTENSION["Origin"], "allow": True}
+        self.assertEqual(self.request("/api/pair/decide", decision, headers=EXTENSION)[0], 403)
+        self.post("/api/pair/decide", {**decision, "allow": False})
+        self.assertEqual(pair(), {"status": "denied"})
+        self.hub.denied.clear()
+        pair()
+        self.post("/api/pair/decide", decision)
+        self.assertEqual(pair()["token"], self.hub.token)
+
+
+class StorageTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def filled(self):
+        hub = server.Hub(self.folder)
+        hub.register({"id": "a", "site": "Claude"})
+        hub.update_settings({"max_turns": 9})
+        hub.broadcast({"text": "gizli soru"})
+        hub.flush()
+        return hub
+
+    def test_data_survives_a_restart(self):
+        old, new = self.filled(), server.Hub(self.folder)
+        self.assertEqual((new.token, new.settings["max_turns"]), (old.token, 9))
+        self.assertEqual(new.history[0]["text"], "gizli soru")
+        self.assertEqual(next(iter(new.turns.values()))["recipients"]["a"]["state"], "failed")
+        for path in self.folder.iterdir():
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600, path)
+
+    def test_history_can_be_turned_off(self):
+        hub = self.filled()
+        hub.update_settings({"save_history": False})
+        hub.flush()
+        self.assertNotIn("gizli soru", (self.folder / "history.json").read_text())
+
+    def test_damaged_files_do_not_stop_the_bridge(self):
+        self.filled()
+        for name in ("settings.json", "history.json", "bridge-secret.json"):
+            (self.folder / name).write_text("{broken")
+        with self.assertLogs("ai-hive.bridge", "WARNING"):
+            hub = server.Hub(self.folder)
+        self.assertEqual(hub.settings["max_turns"], 6)
+        self.assertTrue((self.folder / "settings.json.bad").exists())
+
+    def test_logs_hold_no_text_or_token(self):
+        with self.assertLogs("ai-hive.bridge", "INFO") as logs:
+            hub = self.filled()
+            hub.delivery({"id": "a", "turn_id": next(iter(hub.turns)), "state": "failed", "reason": "neden"})
+        self.assertNotIn("gizli", "".join(logs.output))
+        self.assertNotIn(hub.token, "".join(logs.output))
+
 
 if __name__ == "__main__":
     unittest.main()
