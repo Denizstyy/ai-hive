@@ -9,11 +9,12 @@
   // Everything that depends on a provider's page structure is in this table.
   const PAGE = {
     ChatGPT: {
-      composer: ['#prompt-textarea[contenteditable="true"]', "textarea#prompt-textarea"],
+      composer: ['#prompt-textarea[contenteditable="true"]', "textarea#prompt-textarea",
+                 '[data-composer-markdown][contenteditable="true"]'],
       send: ['button[data-testid="send-button"]', 'button#composer-submit-button:not([data-testid="stop-button"])'],
       stop: ['button[data-testid="stop-button"]'],
       user: '[data-message-author-role="user"]',
-      assistant: '[data-message-author-role="assistant"]'
+      assistant: '[data-message-author-role="assistant"], [data-chatgpt-assistant-response]'
     },
     Claude: {
       composer: ['.ProseMirror[contenteditable="true"]', '[contenteditable="true"][data-placeholder]'],
@@ -25,13 +26,14 @@
       assistant: '.font-claude-response, .font-claude-message, [data-testid="chat-message-content"]'
     },
     Gemini: {
-      composer: ['rich-textarea .ql-editor[contenteditable="true"]', 'rich-textarea [contenteditable="true"]'],
+      composer: ['rich-textarea .ql-editor[contenteditable="true"]', 'rich-textarea [contenteditable="true"]',
+                 '[data-lexical-editor][role="textbox"][contenteditable="true"]'],
       send: ['button.send-button:not(.stop)', 'button[aria-label*="Send message" i]',
              'button[aria-label*="Mesaj gönder" i]'],
       stop: ["button.send-button.stop", 'button[aria-label*="Stop response" i]',
              'button[aria-label*="Yanıtı durdur" i]'],
-      user: "user-query",
-      assistant: "message-content, .model-response-text"
+      user: 'user-query, [data-testid="user-prompt-content"]',
+      assistant: "message-content, .model-response-text, [data-model-response-turn-id]"
     },
     Perplexity: {
       composer: ["#ask-input", 'textarea[placeholder]', '[contenteditable="true"][role="textbox"]'],
@@ -44,8 +46,9 @@
   }[site];
 
   const STABLE_MS = 3000;
-  const GUESS_STABLE_MS = 6000;     // a guessed answer may pause between steps
+  const GUESS_STABLE_MS = 6000;     // without a stop button a pause may not be the end
   const SEND_MS = 25000;
+  const RECOGNISE_MS = 20000;       // then a known page is read like an unknown one
   const NO_ANSWER_MS = 180000;
   const ANSWER_MS = 870000;
   const ID_KEY = "ai-hive-id-" + site;
@@ -108,6 +111,7 @@
   const plain = value => value.replace(/[0-9a-f-]{8,}/gi, "*").slice(0, 40);      // no conversation ids
   const name = element => [element.tagName.toLowerCase(), element.id && "#" + plain(element.id),
     ...Object.keys(element.dataset).slice(0, 4).map(key => `[data-${key}]`),
+    element.dataset.turnStatus && `[durum=${plain(element.dataset.turnStatus)}]`,
     element.dataset.testid && `[testid=${plain(element.dataset.testid)}]`,
     element.getAttribute("role") && `[role=${element.getAttribute("role")}]`,
     ...[...element.classList].slice(0, 2).map(value => "." + plain(value)),
@@ -154,9 +158,11 @@
     const activity = active || job || generating() ? "generating" : "idle";
     const summary = [ready, detail, activity].join("|");
     if (!fresh && summary === lastReported && Date.now() - lastReport < 4000) return ready;
-    await request("/api/register", {
+    const { open } = await request("/api/register", {
       id, site, ready, detail, activity, fresh, page: describePage(), version: browser.runtime.getManifest().version
     });
+    // Stopped in the app: do not keep the next message waiting for this answer.
+    if (active?.source === "hive" && open && !open.includes(active.turnId)) active = null;
     fresh = false;
     lastReported = summary;
     lastReport = Date.now();
@@ -213,10 +219,13 @@
   ];
 
   function follow(turnId, source, text) {
-    const shown = users();
+    const questions = findQuestions(text);
+    const replies = answers();
     return {
       turnId, source, text, eventId: crypto.randomUUID(), startedAt: Date.now(),
-      baseQuestions: findQuestions(text).length, baseUsers: shown.length, baseLastUser: textOf(shown.at(-1)), baseAnswers: answers().length,
+      before: new Set([...questions, ...users(), ...replies]),
+      signatures: new Set(replies.map(signature).filter(Boolean)),
+      oldText: questions.length ? joined(readAfter(questions.at(-1))) : "", stoppable: false,
       answer: "", changedAt: Date.now(), answering: false, posted: source !== "web"
     };
   }
@@ -309,7 +318,7 @@
     while (walker.nextNode()) {
       if (!letters(walker.currentNode.data).includes(start)) continue;
       const inner = walker.currentNode.parentElement;
-      if (!inner || box.contains(inner) || inner.closest("script, style, nav, aside, a, [role=navigation]")) continue;
+      if (!inner || box.contains(inner) || inner.closest("script, style, nav, aside, a, [role=navigation], " + PAGE.assistant)) continue;
       const element = enclosing(inner);
       if (element && !element.contains(box) && visible(element) && inColumn(element, box)) found.add(element);
     }
@@ -331,14 +340,9 @@
     return names.join(" > ");
   }
 
-  // The answer is what follows the question, up to the chat box.
-  function guessAnswer() {
-    const question = findQuestions(active.text)[active.baseQuestions];
+  // What the page shows after a question, up to the chat box.
+  function readAfter(question) {
     const box = composer();
-    if (!question) {
-      guessPath = "soru bulunamadı | kutu " + trail(box, element => element.parentElement);
-      return null;
-    }
     const parts = [];
     for (let node = question; node && node !== document.body; node = node.parentElement) {
       for (let next = node.nextElementSibling; next; next = next.nextElementSibling) {
@@ -351,28 +355,55 @@
       }
       if (node.parentElement?.contains(box)) break;
     }
+    return parts;
+  }
+  const joined = parts => parts.map(part => part[1]).join("\n\n");
+
+  function guessAnswer() {
+    const found = findQuestions(active.text).filter(element => !active.before.has(element))
+      .map(question => ({ question, parts: readAfter(question) }));
+    // Long chats unload and reload old messages. An old question that came back
+    // is followed by the old answer.
+    const isOld = item => active.oldText && joined(item.parts).startsWith(active.oldText);
+    const match = found.find(item => !isOld(item)) ||
+      (Date.now() - active.startedAt > RECOGNISE_MS ? found.at(-1) : null);
+    if (!match) {
+      guessPath = "soru bulunamadı | kutu " + trail(composer(), element => element.parentElement);
+      return null;
+    }
+    const { question, parts } = match;
     const largest = element => [...element.children].sort((a, b) => b.textContent.length - a.textContent.length)[0];
     guessPath = "soru " + trail(question, element => element.parentElement) +
       (parts[0] ? " | yanıt " + trail(parts[0][0], largest) : " | yanıt yok");
-    const text = parts.map(part => part[1]).join("\n\n");
+    const text = joined(parts);
     return WAITING.test(text) ? "" : text;
   }
 
   function currentAnswer() {
     const known = knownAnswer();
-    active.guessed = !known;
-    if (known) return known;
-    return guessAnswer() ?? known;
+    if (known) {
+      guessPath = "gerekmedi";
+      return known;
+    }
+    // On a page whose structure is known, the answer has just not started yet.
+    const early = first(PAGE.composer) && (generating() || Date.now() - active.startedAt < RECOGNISE_MS);
+    return early ? known : guessAnswer() ?? known;
+  }
+
+  // Counting messages is not enough: long chats unload the old ones.
+  const TURN_IDS = ["data-model-response-turn-id", "data-message-id", "data-content-search-unit-key"];
+  function signature(node) {
+    const key = TURN_IDS.map(attribute => node.getAttribute(attribute)).find(Boolean);
+    return key ? key + "|" + textOf(node) : "";
   }
 
   function knownAnswer() {
-    const shown = users();
-    const replies = answers();
-    if (!shown.length) return textsOf(replies.slice(active.baseAnswers)) || null;
-    const question = shown.at(-1);
-    const isNew = shown.length > active.baseUsers || textOf(question) !== active.baseLastUser;
     const sent = letters(active.text).slice(0, 40);
-    if (!isNew || !letters(textOf(question)).includes(sent)) return null;
+    const replies = answers().filter(node => !active.before.has(node) && !active.signatures.has(signature(node)));
+    const shown = users();
+    if (!shown.length) return textsOf(replies.slice(-1)) || null;
+    const question = shown.filter(node => !active.before.has(node) && letters(textOf(node)).includes(sent)).at(-1);
+    if (!question) return null;
     return textsOf(replies.filter(node =>
       question.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING));
   }
@@ -400,7 +431,8 @@
       deliver(active.turnId, "answering");
     }
     const working = generating();
-    if (active.answer && !working && now - active.changedAt >= (active.guessed ? GUESS_STABLE_MS : STABLE_MS)) {
+    active.stoppable ||= working;
+    if (active.answer && !working && now - active.changedAt >= (active.stoppable ? STABLE_MS : GUESS_STABLE_MS)) {
       await request("/api/response", {
         id, site, role: "assistant", text: active.answer, turn_id: active.turnId, event_id: active.eventId
       });
