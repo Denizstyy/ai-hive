@@ -315,6 +315,110 @@ class SharingTests(BridgeCase):
         self.assertEqual(len(self.status()["history"]), 1)
 
 
+class ProjectTests(BridgeCase):
+    """One AI plans and reviews, another writes the code."""
+    PLAN = "BÖLÜM 1: Arayüz\nBölüm 2 - Kayıt\n\nBÖLÜM 1: tekrar\nGörev: pencereyi yap"
+
+    def setUp(self):
+        super().setUp()
+        self.register("a", "ChatGPT")
+        self.register("b", "Claude")
+
+    def start(self, **extra):
+        self.post("/api/project/start", {"goal": "Not defteri", "planner": "a", "coder": "b", **extra})
+
+    def control(self, action, expected=200):
+        return self.post("/api/project/control", {"action": action}, expected)
+
+    def answer(self, aid, text):
+        """The AI takes its one waiting message and answers it; returns the message."""
+        messages = self.poll(aid)
+        self.assertEqual(len(messages), 1)
+        self.reply(aid, aid, text, messages[0]["turn_id"])
+        return messages[0]["text"]
+
+    @property
+    def project(self):
+        return self.status()["project"]
+
+    def test_idea_and_code_travel_back_and_forth_until_done(self):
+        self.start()
+        self.assertEqual(self.poll("b"), [])
+        self.assertIn("Not defteri", self.answer("a", self.PLAN))
+        self.assertEqual(self.project["sections"], ["Arayüz", "Kayıt"])
+        self.assertIn("Görev: pencereyi yap", self.answer("b", "kod-1"))
+        self.assertIn("kod-1", self.answer("a", "**KARAR: DÜZELT**\nbaşlık eksik"))
+        self.assertIn("başlık eksik", self.answer("b", "kod-1b"))
+        self.assertIn("kod-1b", self.answer("a", "Karar: Sonraki\nkaydetmeyi yaz"))
+        self.assertEqual((self.project["section"], self.project["fixes"]), (2, 0))
+        text = self.answer("b", "kod-2")
+        self.assertIn("2. bölüm (Kayıt)", text)
+        self.assertIn("kaydetmeyi yaz", text)
+        self.answer("a", "KARAR: BİTTİ\nözet")
+        self.assertEqual((self.project["state"], len(self.project["steps"])), ("done", 7))
+        self.assertEqual(self.poll("a") + self.poll("b"), [])
+
+    def test_endless_fixes_and_the_message_limit_pause(self):
+        self.start(limit=100)
+        self.answer("a", "plan")
+        for _ in range(server.projects.MAX_FIXES + 1):
+            self.answer("b", "kod")
+            self.answer("a", "karar satırı yok")
+        self.assertEqual(self.project["state"], "paused")
+        self.assertEqual(self.poll("b"), [])
+        self.control("continue")
+        self.assertEqual(len(self.poll("b")), 1)
+        self.control("stop")
+        self.start(limit=4)
+        for aid, text in (("a", "plan"), ("b", "kod"), ("a", "KARAR: SONRAKİ"), ("b", "kod")):
+            self.answer(aid, text)
+        self.assertIn("sınır", self.project["reason"])
+        self.control("continue")
+        self.answer("a", "KARAR: BİTTİ")
+        self.assertEqual(self.project["state"], "done")
+
+    def test_an_answer_during_a_pause_is_used_on_continue(self):
+        self.start()
+        self.control("pause")
+        self.answer("a", "plan")
+        self.assertEqual(self.poll("b"), [])
+        self.control("continue")
+        self.assertIn("plan", self.answer("b", "kod"))
+
+    def test_a_failure_pauses_and_continue_sends_again(self):
+        self.start()
+        turn = self.poll("a")[0]["turn_id"]
+        self.post("/api/delivery", {"id": "a", "turn_id": turn, "state": "failed", "reason": "kutu yok"})
+        self.assertIn("kutu yok", self.project["reason"])
+        self.control("continue")
+        self.assertEqual(len(self.poll("a")), 1)
+        self.post("/api/cancel", {})
+        self.assertEqual(self.project["state"], "paused")
+
+    def test_a_new_tab_takes_over_and_is_told_the_plan(self):
+        self.start()
+        self.post("/api/unregister", {"id": "b"})
+        self.answer("a", self.PLAN)
+        self.assertIn("bağlı değil", self.project["reason"])
+        self.register("b2", "Claude")
+        self.control("continue")
+        text = self.answer("b2", "kod")
+        self.assertIn("PLAN:", text)
+        self.assertIn("Not defteri", text)
+
+    def test_stop_drops_the_waiting_message(self):
+        self.start()
+        self.control("stop")
+        self.assertEqual((self.poll("a"), self.project["state"]), ([], "stopped"))
+        self.control("continue", 400)
+
+    def test_bad_starts_are_refused(self):
+        for bad in ({"goal": " "}, {"coder": "a"}, {"coder": "yok"}, {"limit": "x"}):
+            self.post("/api/project/start", {"goal": "x", "planner": "a", "coder": "b", **bad}, 400)
+        self.start()
+        self.post("/api/project/start", {"goal": "x", "planner": "a", "coder": "b"}, 400)
+
+
 class InputTests(BridgeCase):
     def test_settings_are_limited_and_checked(self):
         body = self.post("/api/settings", {"share_rounds": 99})
@@ -394,6 +498,18 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(next(iter(new.turns.values()))["recipients"]["a"]["state"], "failed")
         for path in self.folder.iterdir():
             self.assertEqual(path.stat().st_mode & 0o777, 0o600, path)
+
+    def test_a_project_survives_a_restart_paused(self):
+        hub = server.Hub(self.folder)
+        for aid, site in (("a", "Claude"), ("b", "Gemini")):
+            hub.register({"id": aid, "site": site})
+        hub.start_project({"goal": "x", "planner": "a", "coder": "b"})
+        hub.flush()
+        new = server.Hub(self.folder)
+        self.assertEqual(new.project["state"], "paused")
+        new.register({"id": "a", "site": "Claude"})
+        new.control_project({"action": "continue"})
+        self.assertEqual(len(new.poll("a")["messages"]), 1)
 
     def test_history_can_be_turned_off(self):
         hub = self.filled()
