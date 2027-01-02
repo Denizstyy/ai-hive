@@ -1,13 +1,28 @@
 {
   "manifest_version": 2,
   "name": "AI HIVE Connector",
-  "version": "1.8.0",
-  "description": "Shares visible AI conversation messages through the local AI HIVE bridge.",
-  "permissions": ["storage", "http://127.0.0.1:8765/*"],
+  "version": "2.0.0",
+  "description": "Connects your open ChatGPT, Claude, Gemini and Perplexity tabs to the AI HIVE app on this computer.",
+  "permissions": ["storage", "http://127.0.0.1/*"],
   "background": {"scripts": ["background.js"], "persistent": true},
+  "browser_action": {"default_title": "AI HIVE"},
   "content_scripts": [{
-    "matches": ["https://chatgpt.com/*","https://chat.openai.com/*","https://claude.ai/*","https://gemini.google.com/*","https://www.perplexity.ai/*"],
-    "js": ["content.js"], "run_at": "document_idle"
+    "matches": [
+      "https://chatgpt.com/*",
+      "https://chat.openai.com/*",
+      "https://claude.ai/*",
+      "https://gemini.google.com/*",
+      "https://www.perplexity.ai/*",
+      "https://perplexity.ai/*"
+    ],
+    "js": ["content.js"],
+    "run_at": "document_idle"
   }],
-  "browser_specific_settings": {"gecko": {"id": "aihive-connector@local.ai", "strict_min_version": "109.0"}}
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "aihive-connector@local.ai",
+      "strict_min_version": "115.0",
+      "data_collection_permissions": {"required": ["websiteContent"]}
+    }
+  }
 }

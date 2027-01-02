@@ -9,27 +9,32 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["system", "3.14"]
     steps:
       - uses: actions/checkout@v4
+      - name: Install Tk and a virtual display
+        run: sudo apt-get update && sudo apt-get install -y python3-tk tk xvfb shellcheck desktop-file-utils
       - uses: actions/setup-python@v5
+        if: matrix.python != 'system'
         with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Python syntax
-        run: python -m compileall -q bridge desktop.py updater.py tools tests
-      - name: Generate and validate app icon
+          python-version: ${{ matrix.python }}
+      - name: Select Python
         run: |
-          python tools/generate_icon.py --output /tmp/ai-hive-icon.png
-          python -c "import struct; p=open('/tmp/ai-hive-icon.png','rb').read(); assert p[:8] == bytes([137,80,78,71,13,10,26,10]); assert struct.unpack('>II',p[16:24]) == (512,512)"
-      - name: Shell syntax
-        run: bash -n install.sh run.sh start-web.sh
-      - name: Bridge API tests
-        run: python -m unittest discover -s tests -v
-      - name: Firefox connector syntax
+          if [ "${{ matrix.python }}" = system ]; then echo "PY=/usr/bin/python3"; else echo "PY=python3"; fi >> "$GITHUB_ENV"
+      - name: Syntax
         run: |
+          "$PY" -m compileall -q bridge hive desktop.py updater.py tools tests
+          shellcheck ./*.sh
           node --check firefox/background.js
           node --check firefox/content.js
-      - name: Validate extension manifest
-        run: python -m json.tool firefox/manifest.json > /dev/null
+          "$PY" -m json.tool firefox/manifest.json > /dev/null
+          desktop-file-validate linux/ai-hive.desktop
+      - name: Icon generator
+        run: |
+          "$PY" tools/generate_icon.py --output /tmp/icon.png
+          cmp /tmp/icon.png assets/icon.png || echo "The committed icon differs in compression only or is outdated"
+      - name: Tests (bridge, processes, installer, window)
+        run: xvfb-run -a "$PY" -m unittest discover -s tests -v

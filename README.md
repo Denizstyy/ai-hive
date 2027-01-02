@@ -1,52 +1,75 @@
-# AI HIVE — Multi-AI Desktop Command Center 1.8.0
+# AI HIVE 2.0.0
 
-AI HIVE is a **native Linux desktop application** with a local Python bridge and a Firefox connector. The desktop client is the primary interface; the browser dashboard is optional.
+AI HIVE is a native Linux desktop app that brings your open ChatGPT, Claude, Gemini and Perplexity tabs together. Write a question once, send it to the AIs you choose, and read or compare the answers in one window. It uses the sessions you are already signed in to in Firefox: no API keys, and no passwords or cookies are read.
 
-## Install on Linux
+Three parts work together:
+
+| Part | What it does |
+| --- | --- |
+| `desktop.py` | The window (Python and Tkinter, no other packages) |
+| `bridge/server.py` | A local server on `127.0.0.1:8765` that passes messages between the window and Firefox |
+| `firefox/` | The connector add-on that types into the AI pages and reads the answers |
+
+## Install or update
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Denizstyy/ai-hive/main/install.sh | bash
 ```
 
-Launch **AI HIVE** from your applications menu, or run:
+Run the same command again to update or repair. Settings and history are kept, and the old version is restored if the new one does not start. If something is missing, the installer names the package, usually `sudo apt install python3-tk`.
+
+Open **AI HIVE** from the applications menu, or use the terminal:
 
 ```bash
-ai-hive
+ai-hive              # open the app
+ai-hive --test       # check the window, the bridge and the connector on this computer
+ai-hive status       # also: start, stop, restart
+ai-hive update
+ai-hive uninstall    # add --purge to delete settings and history too
 ```
 
-The installer creates the application icon and desktop launcher. The native window talks only to the local bridge at `127.0.0.1:8765`.
+If `ai-hive` is not found, use `~/.local/bin/ai-hive` or sign out and in once.
 
-## Connect AI chat tabs
+## Connect Firefox
 
-For development/testing, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `~/.local/share/ai-hive/firefox/manifest.json`. Open supported ChatGPT, Claude, Gemini and Perplexity chat tabs. The extension shares visible conversation text with the local app.
+1. Open `about:debugging#/runtime/this-firefox`.
+2. Choose **Load Temporary Add-on** and select `~/AI-HIVE-Firefox/manifest.json`.
+3. Open the AI sites and sign in. Each one shows as ready in the app within a few seconds.
 
-**Important:** Firefox temporary add-ons are removed when Firefox restarts and cannot use Firefox's normal automatic update channel. Automatic extension updates require a permanently installed, Mozilla-signed build. The repository now has a GitHub Actions workflow that packages the connector as an XPI when manually run or when a tag named `extension-v*` is pushed. That XPI still needs Mozilla signing (for example, through AMO) before Firefox can install and update it normally. The desktop app installer does not bypass Firefox's signature checks.
+The connector is in a visible folder because Ubuntu's Firefox is a snap, and snaps cannot read hidden folders such as `~/.local`. After an update, press **Reload** next to the add-on.
 
-## Features
+Firefox removes temporary add-ons when it closes, so repeat steps 1 and 2 after a restart. A permanent installation needs a package signed by Mozilla. The *Firefox extension package* workflow builds the unsigned package. Once it is signed and installed, the app asks once for permission to connect.
 
-- Native desktop dashboard, live agent status and shared conversation feed
-- Broadcast, selected-agent, round-robin, manual and @provider direct routing
-- Per-run local session token shared through a connector-local file, rejected non-extension web origins
-- Bounded reconnect backoff and shared turn-ID propagation
-- Automatic forwarding controls, turn limits and cooldown
-- Agent labels and roles, Markdown/JSON export
-- In-app desktop app version check and self-update
-- Original AI HIVE honeycomb/network app icon
+## Use
 
-## Privacy and limitations
+- Tick the AIs on the left. A message goes only to ticked AIs that are really connected. `@claude` in a message sends it to that AI alone.
+- **Karşılaştır** shows the answers side by side and can ask one AI for a joint evaluation.
+- **Düzenle** gives a session a name and a role. The role is added to the start of each message.
+- Passing answers on between AIs is off by default, because it uses up the message limits of your accounts. Turn it on in **Ayarlar**.
+- Messages that you send on an AI's own page while the connector is active also appear in the app. Older conversations that you only open do not.
+- `bash ~/.local/share/ai-hive/start-web.sh` opens an optional browser dashboard.
 
-- Conversation data is processed by the local bridge; the app does not use provider APIs or request AI account passwords.
-- Only visible page text is collected. Browser sessions must remain open.
-- The connector depends on each provider's page structure, which can change. Automatic submission is not guaranteed if a provider changes its interface.
-- Disable automatic forwarding or select Manual mode to prevent messages from being sent between tabs.
-- The bridge binds to loopback only. Firefox requests must present the per-run token generated by the local bridge and stored beside the temporary connector; ordinary native desktop requests use the local loopback interface. This is a local-app boundary, not protection against a compromised browser extension or a malicious process already running as your user.
-- The optional web dashboard can be started with `bash start-web.sh`, but it is not the primary app.
+## Files
 
-## Development checks
+| Path | Content |
+| --- | --- |
+| `~/.local/share/ai-hive` | The app; replaced by updates |
+| `~/.local/state/ai-hive` | Settings, history and the connector token, readable only by you |
+| `~/.cache/ai-hive` | `bridge.log` and `app.log`; they never contain messages, tokens or cookies |
+| `~/AI-HIVE-Firefox` | The connector |
+
+## Limits
+
+- The connector depends on the structure of each AI's page. If a site changes, the app reports the message as failed instead of pretending that it was sent. The selectors are in one table at the top of `firefox/content.js`.
+- Automating these sites can be restricted by their terms of use. Check the terms for your accounts.
+- The bridge accepts only local programs and connectors with the token, and rejects web pages. It does not protect against a malicious program that already runs as your user.
+
+## Development
 
 ```bash
-python3 -m unittest discover -s tests -v
-python3 -m compileall -q bridge desktop.py updater.py tools tests
-node --check firefox/background.js
-node --check firefox/content.js
+xvfb-run -a python3 -m unittest discover -s tests -v
+node --check firefox/background.js && node --check firefox/content.js
+shellcheck *.sh
 ```
+
+`VERSION` holds the version number. `firefox/manifest.json` and this file must match it; the tests check that.

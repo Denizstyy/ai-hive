@@ -2,11 +2,12 @@
 Version=1.0
 Type=Application
 Name=AI HIVE
-Comment=Multi-AI desktop communication hub
+Comment=Send one question to ChatGPT, Claude, Gemini and Perplexity
+Comment[tr]=Tek soruyu ChatGPT, Claude, Gemini ve Perplexity'ye gönder
 Exec=ai-hive
 Icon=ai-hive
 Terminal=false
-Categories=Utility;Network;
+Categories=Network;
 StartupNotify=true
-StartupWMClass=AIHive
+StartupWMClass=Aihive
 DBusActivatable=false

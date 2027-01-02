@@ -1,37 +1,65 @@
 #!/usr/bin/env bash
+# AI HIVE installer. Safe to run again: it updates an existing installation,
+# keeps user data and restores the old version if the new one does not start.
 set -Eeuo pipefail
-REPO="${AI_HIVE_REPO:-Denizstyy/ai-hive}"
-BRANCH="${AI_HIVE_BRANCH:-main}"
-BASE="https://github.com/${REPO}/archive/refs/heads/${BRANCH}.tar.gz"
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-command -v curl >/dev/null || { echo "curl gerekli."; exit 1; }
-command -v tar >/dev/null || { echo "tar gerekli."; exit 1; }
-command -v python3 >/dev/null || { echo "Python 3 gerekli."; exit 1; }
-curl -fL --retry 3 "$BASE" -o "$TMP/ai-hive.tar.gz"
-tar -xzf "$TMP/ai-hive.tar.gz" -C "$TMP"
-SRC="$(find "$TMP" -mindepth 1 -maxdepth 1 -type d | head -n1)"
-[ -n "$SRC" ] || { echo "Kaynak arşivi açılamadı."; exit 1; }
-if ! python3 -c 'import tkinter' >/dev/null 2>&1; then
-  echo "Tkinter eksik. Ubuntu/Zorin: sudo apt install python3-tk"
-  exit 1
-fi
-mkdir -p "$HOME/.local/share/ai-hive" "$HOME/.local/bin" "$HOME/.local/share/applications"
-rm -rf "$HOME/.local/share/ai-hive"/*
-cp -a "$SRC"/. "$HOME/.local/share/ai-hive/"
-cat > "$HOME/.local/bin/ai-hive" <<'LAUNCHER'
-#!/usr/bin/env bash
-exec "$HOME/.local/share/ai-hive/run.sh" "$@"
-LAUNCHER
-chmod +x "$HOME/.local/bin/ai-hive" "$HOME/.local/share/ai-hive/run.sh" "$HOME/.local/share/ai-hive/start-web.sh"
-python3 "$HOME/.local/share/ai-hive/tools/generate_icon.py" --output "$HOME/.local/share/ai-hive/assets/icon.png"
-ICON_DIR="$HOME/.local/share/icons/hicolor/512x512/apps"
-mkdir -p "$ICON_DIR"
-cp "$HOME/.local/share/ai-hive/assets/icon.png" "$ICON_DIR/ai-hive.png"
-# Refresh the desktop database so the launcher and running window share one identity.
-sed "s|Exec=ai-hive|Exec=$HOME/.local/bin/ai-hive|" "$HOME/.local/share/ai-hive/linux/ai-hive.desktop" > "$HOME/.local/share/applications/ai-hive.desktop"
-chmod 644 "$HOME/.local/share/applications/ai-hive.desktop" "$ICON_DIR/ai-hive.png"
-gtk-update-icon-cache -f "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
-update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
-echo "AI HIVE kuruldu. Uygulamalar menüsünden açabilir veya 'ai-hive' komutunu çalıştırabilirsin."
-echo "Firefox eklentisi: about:debugging > This Firefox > Load Temporary Add-on > firefox/manifest.json."
+
+TMP=""
+die() { echo "HATA: $1" >&2; exit 1; }
+cleanup() { if [[ -n "$TMP" ]]; then rm -rf "${TMP:?}"; fi; }
+
+main() {
+  local repo="${AI_HIVE_REPO:-Denizstyy/ai-hive}" branch="${AI_HIVE_BRANCH:-main}"
+  local python="${AI_HIVE_PYTHON:-python3}" source="${AI_HIVE_SOURCE:-}" missing=() result reason
+  trap cleanup EXIT
+
+  [[ "$(uname -s)" == Linux ]] || die "AI HIVE yalnızca Linux'u destekler."
+  [[ "$(id -u)" -ne 0 || -n "${AI_HIVE_ALLOW_ROOT:-}" ]] ||
+    die "sudo kullanma; kurulum kendi kullanıcı hesabına yapılır."
+
+  echo "[1/3] Bağımlılıklar kontrol ediliyor…"
+  if command -v "$python" >/dev/null 2>&1; then
+    "$python" -c 'import sys; sys.exit(sys.version_info < (3, 9))' || die "Python 3.9 veya daha yenisi gerekli."
+    "$python" -c 'import tkinter' >/dev/null 2>&1 || missing+=(python3-tk)
+  else
+    missing+=(python3 python3-tk)
+  fi
+  if [[ -z "$source" ]]; then
+    command -v curl >/dev/null 2>&1 || missing+=(curl)
+    command -v tar >/dev/null 2>&1 || missing+=(tar)
+  fi
+  if (( ${#missing[@]} )); then
+    die "Eksik paketler var, hiçbir şey değiştirilmedi. Önce şunu çalıştır:
+  sudo apt install ${missing[*]}"
+  fi
+  command -v firefox >/dev/null 2>&1 || echo "UYARI: Firefox bulunamadı. AI sekmelerini bağlamak için gerekecek."
+
+  if [[ -z "$source" ]]; then
+    echo "[2/3] AI HIVE indiriliyor…"
+    TMP="$(mktemp -d)"
+    curl -fsSL --retry 3 --connect-timeout 15 \
+      "https://github.com/${repo}/archive/refs/heads/${branch}.tar.gz" -o "$TMP/ai-hive.tar.gz" ||
+      die "İndirme başarısız. İnternet bağlantını kontrol et. Mevcut kurulum değiştirilmedi."
+    mkdir "$TMP/source"
+    tar -xzf "$TMP/ai-hive.tar.gz" -C "$TMP/source" --strip-components=1 ||
+      die "Arşiv açılamadı. Mevcut kurulum değiştirilmedi."
+    source="$TMP/source"
+  else
+    echo "[2/3] Yerel kaynak kullanılıyor: $source"
+  fi
+
+  echo "[3/3] Kuruluyor ve Bridge başlatılıyor…"
+  if ! result="$("$python" "$source/updater.py" --install "$source")"; then
+    reason="$("$python" -c 'import json,sys; print(json.loads(sys.argv[1]).get("error",""))' "$result" 2>/dev/null || true)"
+    die "Kurulum tamamlanamadı; varsa önceki sürüm geri yüklendi.
+  ${reason}"
+  fi
+
+  echo
+  echo "AI HIVE $(cat "${XDG_DATA_HOME:-$HOME/.local/share}/ai-hive/VERSION") kuruldu."
+  echo "Açmak için uygulama menüsünde AI HIVE'a tıkla veya şunu çalıştır: ~/.local/bin/ai-hive"
+  echo "Firefox eklentisi: ${AI_HIVE_EXTENSION_DIR:-$HOME/AI-HIVE-Firefox}/manifest.json"
+  echo "  about:debugging#/runtime/this-firefox > Geçici Eklenti Yükle > bu dosyayı seç."
+}
+
+# Everything is inside main, so a download that is cut off runs nothing.
+main "$@"
