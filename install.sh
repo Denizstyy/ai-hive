@@ -59,6 +59,8 @@ main() {
   echo "Açmak için uygulama menüsünde AI HIVE'a tıkla veya şunu çalıştır: ~/.local/bin/ai-hive"
   echo "Firefox eklentisi: ${AI_HIVE_EXTENSION_DIR:-$HOME/AI-HIVE-Firefox}/manifest.json"
   echo "  about:debugging#/runtime/this-firefox > Geçici Eklenti Yükle > bu dosyayı seç."
+  echo "Güncellediysen: açık AI HIVE penceresini kapatıp aç, aynı Firefox sayfasında eklentiye"
+  echo "  Yeniden yükle de, sonra AI sekmelerini F5 ile yenile."
 }
 
 # Everything is inside main, so a download that is cut off runs nothing.

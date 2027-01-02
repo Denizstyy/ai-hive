@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "AI HIVE Connector",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Connects your open ChatGPT, Claude, Gemini and Perplexity tabs to the AI HIVE app on this computer.",
   "permissions": ["storage", "http://127.0.0.1/*"],
   "background": {"scripts": ["background.js"], "persistent": true},
