@@ -410,6 +410,10 @@ class HiveApp:
         self.target_info = self.label(compose, "", 9, MUTED, anchor="w")
         self.target_info.grid(row=1, column=0, sticky="w", padx=self.px(14), pady=(0, self.px(10)))
         self.label(compose, "Ctrl+Enter", 9, MUTED).grid(row=1, column=1, pady=(0, self.px(10)))
+        self.share, self.share_saving = tk.BooleanVar(self.root, True), False
+        ttk.Checkbutton(compose, text="AI'lar birbirinin yanıtını görsün", variable=self.share,
+                        command=self.toggle_share).grid(row=2, column=0, columnspan=2, sticky="w",
+                                                        padx=self.px(14), pady=(0, self.px(10)))
         self.show_page("chat")
         self.prompt.focus_set()
 
@@ -599,8 +603,10 @@ class HiveApp:
                 feed.insert("end", "\n" + turn["text"] + "\n")
             for entry in turn["recipients"].values():
                 tag = entry["site"] if entry["site"] in SITES else "hive"
-                for answer in entry["answers"]:
+                for number, answer in enumerate(entry["answers"]):
                     feed.insert("end", entry["label"], tag)
+                    if number:
+                        feed.insert("end", "   diğer yanıtları gördükten sonra", "muted")
                     self._copy_mark(feed, answer)
                     feed.insert("end", "\n" + answer + "\n")
                 if entry["state"] != "answered":
@@ -658,7 +664,9 @@ class HiveApp:
             head = tk.Frame(column, bg=FIELD)
             head.pack(fill="x", padx=self.px(10), pady=(self.px(8), 0))
             self.label(head, entry["label"], 11, SITES.get(entry["site"], ("", TEXT))[1], True).pack(side="left")
-            answer = "\n\n".join(entry["answers"][-1:])
+            answer = (entry["answers"] or [""])[0]
+            for later in entry["answers"][1:]:
+                answer += "\n\n── Diğer yanıtları gördükten sonra ──\n\n" + later
             if answer:
                 self.button(head, "Kopyala", lambda value=answer: self.copy(value), padx=self.px(7),
                             pady=self.px(2)).pack(side="right")
@@ -692,8 +700,10 @@ class HiveApp:
                 self.label(self.task_list, "●  " + text, 9, colour).pack(anchor="w", pady=(0, self.px(6)))
         busy = any(e["state"] in ("queued", "delivering", "submitted", "answering")
                    for t in self.turns for e in t["recipients"].values())
-        relaying = bool(self.status and self.status["settings"]["auto_send"])
-        self.stop_button.config(state="normal" if busy or relaying else "disabled")
+        self.stop_button.config(state="normal" if busy else "disabled")
+        sharing = bool(self.status and self.status["settings"].get("share_answers"))
+        if self.share.get() != sharing and not self.share_saving:
+            self.share.set(sharing)
 
         online = sum(1 for a in self.agents if a["online"])
         versions = {a["extension_version"] or "1.x" for a in self.agents if a["status"] != "disconnected"}
@@ -706,8 +716,6 @@ class HiveApp:
                  f"Hazır AI sekmesi: {online}"]
         if self.status and not self.status["settings"]["enabled"]:
             lines.append("Mesaj gönderimi Ayarlar'dan kapatılmış")
-        if relaying:
-            lines.append("AI'lar arası otomatik iletim açık")
         if versions and versions != [VERSION]:
             lines.append("Eklenti sürümü farklı. Firefox'ta eklentiyi yeniden yükle.")
         self.link_info.config(text="\n".join(lines))
@@ -729,6 +737,17 @@ class HiveApp:
         self._render_agents()
         selected = [agent["id"] for agent in self._chosen()]
         self.background(lambda: api("/api/settings", {"selected": selected}))
+
+    def toggle_share(self):
+        self.share_saving, wanted = True, self.share.get()
+
+        def done(_result):
+            self.share_saving = False
+
+        def failed(error):
+            self.share_saving = False
+            self._show_failure(error)
+        self.background(lambda: api("/api/settings", {"share_answers": wanted}), done, failed)
 
     def send(self):
         text = self.prompt.get("1.0", "end").strip()
@@ -768,7 +787,7 @@ class HiveApp:
 
     def stop_all(self):
         self.background(lambda: api("/api/cancel", {}), lambda _result: self.notify(
-            "Bekleyen gönderimler iptal edildi, AI'lar arası iletim kapatıldı.", GREEN))
+            "Bekleyen gönderimler iptal edildi.", GREEN))
 
     def export(self):
         if not self.history:
@@ -867,27 +886,30 @@ class HiveApp:
         window = self.settings_window = self.dialog("Ayarlar")
         current = self.status["settings"] if self.status else {}
         enabled = tk.BooleanVar(window, current.get("enabled", True))
+        share = tk.BooleanVar(window, current.get("share_answers", True))
         relay = tk.BooleanVar(window, current.get("auto_send", False))
         mode = tk.StringVar(window, MODES[current.get("mode", "broadcast")])
-        turns = tk.StringVar(window, str(current.get("max_turns", 6)))
-        cooldown = tk.StringVar(window, f"{current.get('cooldown_seconds', 4):g}")
+        rounds = tk.StringVar(window, str(current.get("share_rounds", 1)))
         keep = tk.BooleanVar(window, current.get("save_history", True))
         stop_bridge = tk.BooleanVar(window, self.ui.get("stop_bridge_on_exit", True))
-        window.variables = (enabled, relay, mode, turns, cooldown, keep, stop_bridge)
+        window.variables = (enabled, share, relay, mode, rounds, keep, stop_bridge)
 
         self.heading(window, "Mesajlar")
         ttk.Checkbutton(window, text="Mesaj gönderimi açık", variable=enabled).pack(anchor="w")
-        ttk.Checkbutton(window, text="AI yanıtlarını otomatik olarak diğer AI'lara ilet", variable=relay).pack(anchor="w")
-        self.label(window, "Açıkken AI'lar birbirine yanıt yazar ve bu, hesaplarının mesaj sınırından düşer.",
+        ttk.Checkbutton(window, text="AI'lar birbirinin yanıtını görsün", variable=share).pack(anchor="w")
+        self.label(window, "Bir soruya iki veya daha çok AI yanıt verince her birine diğerlerinin yanıtı gönderilir. "
+                           "Her tur, her hesapta bir mesaj daha harcar.",
                    9, MUTED, wraplength=self.px(440), justify="left").pack(anchor="w", padx=self.px(24))
         grid = tk.Frame(window, bg=PANEL)
         grid.pack(anchor="w", padx=self.px(24), pady=self.px(6))
-        for row, (title, widget) in enumerate((
-                ("İletim", ttk.Combobox(grid, textvariable=mode, values=list(MODES.values()), state="readonly", width=24)),
-                ("En fazla iletilecek yanıt", ttk.Spinbox(grid, textvariable=turns, from_=1, to=20, width=6)),
-                ("İki iletim arası en az saniye", ttk.Spinbox(grid, textvariable=cooldown, from_=2, to=10, width=6)))):
-            self.label(grid, title, 10, MUTED).grid(row=row, column=0, sticky="w", padx=(0, self.px(12)), pady=self.px(3))
-            widget.grid(row=row, column=1, sticky="w")
+        self.label(grid, "Tur sayısı", 10, MUTED).pack(side="left", padx=(0, self.px(12)))
+        ttk.Spinbox(grid, textvariable=rounds, from_=1, to=5, width=6).pack(side="left")
+        ttk.Checkbutton(window, text="AI sitesinde yazdığım soruları diğer AI'lara da gönder", variable=relay).pack(anchor="w")
+        grid = tk.Frame(window, bg=PANEL)
+        grid.pack(anchor="w", padx=self.px(24), pady=self.px(6))
+        self.label(grid, "Gönder", 10, MUTED).pack(side="left", padx=(0, self.px(12)))
+        ttk.Combobox(grid, textvariable=mode, values=list(MODES.values()), state="readonly",
+                     width=24).pack(side="left")
 
         self.heading(window, "Geçmiş")
         row = tk.Frame(window, bg=PANEL)
@@ -910,11 +932,11 @@ class HiveApp:
 
         def save():
             try:
-                data = {"max_turns": int(turns.get()), "cooldown_seconds": float(cooldown.get().replace(",", "."))}
+                data = {"share_rounds": int(rounds.get())}
             except ValueError:
-                messagebox.showerror("AI HIVE", "Yanıt sayısı ve saniye alanlarına sayı yaz.", parent=window)
+                messagebox.showerror("AI HIVE", "Tur sayısı alanına sayı yaz.", parent=window)
                 return
-            data.update(enabled=enabled.get(), auto_send=relay.get(), save_history=keep.get(),
+            data.update(enabled=enabled.get(), share_answers=share.get(), auto_send=relay.get(), save_history=keep.get(),
                         mode=next(key for key, title in MODES.items() if title == mode.get()),
                         selected=[agent["id"] for agent in self._chosen()])
             self.ui["stop_bridge_on_exit"] = stop_bridge.get()

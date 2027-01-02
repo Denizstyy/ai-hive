@@ -175,7 +175,8 @@
 
   const FILLERS = [
     (element, text) => {          // rich editors turn a paste into paragraphs
-      if (isField(element)) return;
+      // The AI sites turn a long paste into a file attachment.
+      if (isField(element) || text.length > 3000) return;
       selectAll(element);
       // Firefox fills synthetic clipboard events from these two fields only.
       element.dispatchEvent(new ClipboardEvent("paste", {
@@ -285,21 +286,32 @@
     const sent = letters(text);
     if (!box || !sent) return [];
     const start = letters(text.trim().split("\n")[0]).slice(0, 20);
-    const matches = element => {
+    const shown = element => {
       const own = letters(element.textContent);
-      const bare = own === sent ? own : own.replace(QUESTION_LABEL, "");
-      return bare === sent || (sent.length > 60 && bare.startsWith(sent.slice(0, 60)) && own.length < sent.length + 40);
+      return own.startsWith(start) ? own : own.replace(QUESTION_LABEL, "");
+    };
+    // The whole text if it is there, else the largest part of it (one paragraph
+    // is not the question), else a shortened copy with a "show more" label.
+    const enclosing = element => {
+      let part = null;
+      let shortened = null;
+      for (; element && letters(element.textContent).length <= sent.length + 40; element = element.parentElement) {
+        const text = shown(element);
+        if (text === sent) return element;
+        if (sent.length <= 60 || text.length < 60) continue;
+        if (sent.startsWith(text)) part = element;
+        else if (text.startsWith(sent.slice(0, 60))) shortened ||= element;
+      }
+      return part || shortened;
     };
     const found = new Set();
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       if (!letters(walker.currentNode.data).includes(start)) continue;
-      let element = walker.currentNode.parentElement;
-      if (!element || box.contains(element) || element.closest("script, style, nav, aside, a, [role=navigation]")) continue;
-      while (!matches(element) && element.parentElement && letters(element.textContent).length <= sent.length + 40) {
-        element = element.parentElement;
-      }
-      if (matches(element) && !element.contains(box) && visible(element) && inColumn(element, box)) found.add(element);
+      const inner = walker.currentNode.parentElement;
+      if (!inner || box.contains(inner) || inner.closest("script, style, nav, aside, a, [role=navigation]")) continue;
+      const element = enclosing(inner);
+      if (element && !element.contains(box) && visible(element) && inColumn(element, box)) found.add(element);
     }
     return outermost([...found]);
   }

@@ -152,13 +152,11 @@ class SendingTests(BridgeCase):
         self.post("/api/settings", {"enabled": True})
         self.assertEqual(len(self.poll("a")), 1)
 
-    def test_cancel_clears_the_queue_and_stops_relaying(self):
+    def test_cancel_clears_the_queue(self):
         self.register("a", "Claude")
-        self.post("/api/settings", {"auto_send": True})
         turn = self.post("/api/broadcast", {"text": "x"})["turn_id"]
         self.assertEqual(self.post("/api/cancel", {})["cancelled"], 1)
         self.assertEqual((self.poll("a"), self.state(turn, "a")), ([], "cancelled"))
-        self.assertFalse(self.hub.settings["auto_send"])
 
     def test_modes_without_explicit_targets(self):
         self.register("a", "ChatGPT")
@@ -194,6 +192,7 @@ class SendingTests(BridgeCase):
         self.assertEqual({a["label"] for a in self.status()["agents"]}, {"Eleştirmen"})
 
     def test_evaluation_needs_two_answers(self):
+        self.post("/api/settings", {"share_answers": False})
         for aid, site in (("a", "ChatGPT"), ("b", "Claude")):
             self.register(aid, site)
         turn = self.post("/api/broadcast", {"text": "2+2?"})["turn_id"]
@@ -207,33 +206,99 @@ class SendingTests(BridgeCase):
             self.assertIn(part, text)
 
 
-class RelayTests(BridgeCase):
+class SharingTests(BridgeCase):
+    """AIs read each other's answers."""
+
     def setUp(self):
         super().setUp()
         self.register("a", "ChatGPT")
         self.register("b", "Claude")
 
-    def test_answers_are_not_relayed_by_default(self):
-        self.assertFalse(self.reply("a", "ChatGPT", "yanıt", "t")["forwarded"])
-        self.assertEqual(self.poll("b"), [])
+    def ask(self, *aids):
+        turn = self.post("/api/broadcast", {"text": "soru", "targets": list(aids or ("a", "b"))})["turn_id"]
+        for aid in aids or ("a", "b"):
+            self.poll(aid)
+        return turn
 
-    def test_relay_when_enabled(self):
-        self.post("/api/settings", {"auto_send": True})
-        self.assertTrue(self.reply("a", "ChatGPT", "yanıt", "t")["forwarded"])
-        self.assertIn("yanıt", self.poll("b")[0]["text"])
+    def test_each_ai_gets_the_other_answer_once_all_have_answered(self):
+        turn = self.ask()
+        self.assertFalse(self.reply("a", "ChatGPT", "elma", turn)["forwarded"])
+        self.assertEqual(self.poll("a") + self.poll("b"), [])
+        self.assertTrue(self.reply("b", "Claude", "armut", turn)["forwarded"])
+        first, second = self.poll("a")[0]["text"], self.poll("b")[0]["text"]
+        self.assertIn("Claude YANITI:\narmut", first)
+        self.assertNotIn("elma", first)
+        self.assertIn("ChatGPT YANITI:\nelma", second)
+        self.assertNotIn("armut", second)
+        # One round by default: the revised answers are not passed on again.
+        self.reply("a", "ChatGPT", "elma 2", turn)
+        self.reply("b", "Claude", "armut 2", turn)
+        self.assertEqual(self.poll("a") + self.poll("b"), [])
+        self.assertEqual(self.hub.turns[turn]["recipients"]["a"]["answers"], ["elma", "elma 2"])
+        self.assertEqual(self.hub.talks, {})
 
-    def test_cooldown_is_reported_truthfully(self):
-        self.post("/api/settings", {"auto_send": True})
-        self.reply("a", "ChatGPT", "bir", "t")
-        self.assertFalse(self.reply("a", "ChatGPT", "iki", "t")["forwarded"])
-
-    def test_turn_limit_ends_a_loop(self):
-        self.post("/api/settings", {"auto_send": True, "max_turns": 2})
-        sent = []
-        for index in range(4):
-            self.hub.agents["a"]["last_forward"] = 0
-            sent.append(self.reply("a", "ChatGPT", f"yanıt {index}", "t")["forwarded"])
+    def test_rounds_are_limited(self):
+        self.post("/api/settings", {"share_rounds": 2})
+        turn, sent = self.ask(), []
+        for number in range(4):
+            self.reply("a", "ChatGPT", f"a{number}", turn)
+            sent.append(self.reply("b", "Claude", f"b{number}", turn)["forwarded"])
+            self.poll("a"), self.poll("b")
         self.assertEqual(sent, [True, True, False, False])
+
+    def test_a_failed_ai_does_not_block_the_others(self):
+        self.register("c", "Gemini")
+        turn = self.ask("a", "b", "c")
+        self.reply("a", "ChatGPT", "elma", turn)
+        self.reply("b", "Claude", "armut", turn)
+        self.assertEqual(self.poll("a"), [])
+        self.post("/api/delivery", {"id": "c", "turn_id": turn, "state": "failed", "reason": "yok"})
+        self.assertEqual([len(self.poll(aid)) for aid in "abc"], [1, 1, 0])
+
+    def test_a_timeout_does_not_block_the_others(self):
+        self.register("c", "Gemini")
+        turn = self.ask("a", "b", "c")
+        self.reply("a", "ChatGPT", "elma", turn)
+        self.reply("b", "Claude", "armut", turn)
+        self.hub.turns[turn]["recipients"]["c"]["updated"] -= server.DELIVERY_TIMEOUT + 1
+        self.status()
+        self.assertEqual([len(self.poll(aid)) for aid in "abc"], [1, 1, 0])
+
+    def test_nothing_is_shared_when_off_or_when_only_one_ai_was_asked(self):
+        turn = self.ask("a")
+        self.assertFalse(self.reply("a", "ChatGPT", "elma", turn)["forwarded"])
+        self.post("/api/settings", {"share_answers": False})
+        turn = self.ask()
+        self.reply("a", "ChatGPT", "elma", turn)
+        self.assertFalse(self.reply("b", "Claude", "armut", turn)["forwarded"])
+        self.assertEqual(self.poll("a") + self.poll("b"), [])
+
+    def test_stop_and_a_new_question_end_the_exchange(self):
+        turn = self.ask()
+        self.reply("a", "ChatGPT", "elma", turn)
+        self.post("/api/cancel", {})
+        self.assertFalse(self.reply("b", "Claude", "armut", turn)["forwarded"])
+        old = self.ask()
+        self.ask()
+        self.reply("a", "ChatGPT", "elma", old)
+        self.assertFalse(self.reply("b", "Claude", "armut", old)["forwarded"])
+
+    def test_long_answers_are_shortened(self):
+        turn = self.ask()
+        self.reply("a", "ChatGPT", "x" * 50_000, turn)
+        self.reply("b", "Claude", "armut", turn)
+        text = self.poll("b")[0]["text"]
+        self.assertLess(len(text), server.SHARED_TEXT + 1000)
+        self.assertIn("kısaltıldı", text)
+
+    def test_question_typed_on_a_site_is_mirrored_only_when_enabled(self):
+        event = {"id": "a", "site": "ChatGPT", "role": "user", "text": "selam"}
+        self.assertFalse(self.post("/api/response", {**event, "turn_id": "t1"})["forwarded"])
+        self.post("/api/settings", {"auto_send": True})
+        self.assertTrue(self.post("/api/response", {**event, "turn_id": "t2"})["forwarded"])
+        self.assertEqual(self.poll("b")[0]["text"], "selam")
+        self.reply("a", "ChatGPT", "elma", "t2")
+        self.assertTrue(self.reply("b", "Claude", "armut", "t2")["forwarded"])
 
     def test_duplicate_event_is_ignored(self):
         event = {"id": "a", "site": "ChatGPT", "role": "user", "text": "selam", "event_id": "e"}
@@ -244,9 +309,9 @@ class RelayTests(BridgeCase):
 
 class InputTests(BridgeCase):
     def test_settings_are_limited_and_checked(self):
-        body = self.post("/api/settings", {"max_turns": 99, "cooldown_seconds": 0})
-        self.assertEqual((body["settings"]["max_turns"], body["settings"]["cooldown_seconds"]), (20, 2))
-        for bad in ({"max_turns": "x"}, {"cooldown_seconds": "nan"}, {"enabled": "no"}, {"mode": "?"},
+        body = self.post("/api/settings", {"share_rounds": 99})
+        self.assertEqual(body["settings"]["share_rounds"], 5)
+        for bad in ({"share_rounds": "x"}, {"share_answers": 1}, {"enabled": "no"}, {"mode": "?"},
                     {"selected": 3}):
             self.post("/api/settings", bad, 400)
 
@@ -269,7 +334,7 @@ class AccessTests(BridgeCase):
 
     def test_dashboard_can_post(self):
         origin = {"Origin": f"http://127.0.0.1:{self.port}"}
-        self.assertEqual(self.request("/api/settings", {"max_turns": 3}, headers=origin)[0], 200)
+        self.assertEqual(self.request("/api/settings", {"share_rounds": 3}, headers=origin)[0], 200)
 
     def test_extension_needs_the_token_and_gets_few_rights(self):
         data = {"id": "a", "site": "Claude"}
@@ -309,14 +374,14 @@ class StorageTests(unittest.TestCase):
     def filled(self):
         hub = server.Hub(self.folder)
         hub.register({"id": "a", "site": "Claude"})
-        hub.update_settings({"max_turns": 9})
+        hub.update_settings({"share_rounds": 4})
         hub.broadcast({"text": "gizli soru"})
         hub.flush()
         return hub
 
     def test_data_survives_a_restart(self):
         old, new = self.filled(), server.Hub(self.folder)
-        self.assertEqual((new.token, new.settings["max_turns"]), (old.token, 9))
+        self.assertEqual((new.token, new.settings["share_rounds"]), (old.token, 4))
         self.assertEqual(new.history[0]["text"], "gizli soru")
         self.assertEqual(next(iter(new.turns.values()))["recipients"]["a"]["state"], "failed")
         for path in self.folder.iterdir():
@@ -334,7 +399,7 @@ class StorageTests(unittest.TestCase):
             (self.folder / name).write_text("{broken")
         with self.assertLogs("ai-hive.bridge", "WARNING"):
             hub = server.Hub(self.folder)
-        self.assertEqual(hub.settings["max_turns"], 6)
+        self.assertEqual(hub.settings["share_rounds"], 1)
         self.assertTrue((self.folder / "settings.json.bad").exists())
 
     def test_logs_hold_no_text_or_token(self):
