@@ -24,28 +24,21 @@ from tkinter import filedialog, messagebox, ttk
 ROOT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT_DIR))
 from hive import extension, lifecycle  # noqa: E402
+from hive.look import (BG, BLUE, FIELD, GREEN, GREY, HONEY, HONEY_LIGHT, INK, LINE, MUTED, ORANGE, PANEL,  # noqa: E402
+                       RAISED, RED, SELECT, TEXT, Images, mix)
 from hive.paths import (BASE_URL, HOST, PORT, VERSION, bridge_log, cache_dir, extension_dir,  # noqa: E402
                         install_dir, runtime_dir, state_dir, version_key, write_private)
+from hive.project import ROLES, workers  # noqa: E402
+from hive.sites import SITES  # noqa: E402
 
 log = logging.getLogger("ai-hive.app")
 
-BG, PANEL, FIELD, LINE = "#090e18", "#111a29", "#0c1421", "#243249"
-TEXT, MUTED, HOVER = "#edf4ff", "#93a5bf", "#1a2940"
-BLUE, GREEN, AMBER, RED, GREY = "#70aaff", "#4dd6a0", "#e6b86a", "#ff9c9c", "#738096"
-ACCENT = "#2f6fc4"
-
-SITES = {
-    "ChatGPT": ("https://chatgpt.com/", "#55dfb0"),
-    "Claude": ("https://claude.ai/new", "#e9a07c"),
-    "Gemini": ("https://gemini.google.com/app", "#8fb6ff"),
-    "Perplexity": ("https://www.perplexity.ai/", "#67d3e0"),
-}
 STATES = {
-    "queued": ("Sırada", AMBER), "delivering": ("İletiliyor", AMBER),
+    "queued": ("Sırada", ORANGE), "delivering": ("İletiliyor", ORANGE),
     "submitted": ("Gönderildi, yanıt bekleniyor", BLUE), "answering": ("Yanıtlıyor", BLUE),
     "answered": ("Yanıtladı", GREEN), "failed": ("Başarısız", RED), "cancelled": ("İptal edildi", GREY),
 }
-PROJECT_STATES = {"running": ("Çalışıyor", BLUE), "paused": ("Duraklatıldı", AMBER),
+PROJECT_STATES = {"running": ("Çalışıyor", BLUE), "paused": ("Duraklatıldı", ORANGE),
                   "done": ("Tamamlandı", GREEN), "stopped": ("Bitirildi", GREY)}
 MODES = {"broadcast": "Tüm bağlı AI'lara", "selected": "Yalnızca seçili AI'lara",
          "round_robin": "Sırayla birine", "manual": "İletme"}
@@ -80,11 +73,11 @@ def agent_status(agent):
     if status == "connected":
         if agent["activity"] == "generating":
             return "Yanıtlıyor", BLUE
-        return (agent["detail"], AMBER) if agent["detail"] else ("Bağlı ve hazır", GREEN)
+        return (agent["detail"], ORANGE) if agent["detail"] else ("Bağlı ve hazır", GREEN)
     if status == "not_ready":
-        return agent["detail"] or "Sayfa mesaj kabul etmiyor", AMBER
+        return agent["detail"] or "Sayfa mesaj kabul etmiyor", ORANGE
     if status == "waiting":
-        return "Sekmeden yanıt gelmiyor", AMBER
+        return "Sekmeden yanıt gelmiyor", ORANGE
     return "Bağlantı koptu", GREY
 
 
@@ -120,7 +113,7 @@ class HiveApp:
         self.closing = False
         self.restart_after_close = False
         self.started_bridge = False
-        self.bridge_state = ("Bridge başlatılıyor…", AMBER)
+        self.bridge_state = ("Bridge başlatılıyor…", ORANGE)
         self.bridge_busy = False
         self.failures = 0
         self.next_recovery = 0
@@ -148,6 +141,7 @@ class HiveApp:
         height = min(self.px(820), root.winfo_screenheight() - 80)
         root.geometry(f"{width}x{height}")
         root.minsize(min(self.px(980), width), min(self.px(620), height))
+        self.images, self.styles = Images(root, self.px), set()
         self._style()
         self._icon()
         self._build()
@@ -214,11 +208,15 @@ class HiveApp:
         if self.bridge_busy:
             return
         self.bridge_busy = True
-        self._set_bridge("Bridge başlatılıyor…", AMBER)
+        self._set_bridge("Bridge başlatılıyor…", ORANGE)
 
-        def done(started):
+        def work():
+            # Noted at once: the window may be closed before `done` runs, and must stop the bridge then too.
+            if action():
+                self.started_bridge = True
+
+        def done(_result):
             self.bridge_busy = False
-            self.started_bridge = self.started_bridge or bool(started)
             self.failures = 0
 
         def failed(error):
@@ -226,7 +224,7 @@ class HiveApp:
             self.next_recovery = time.monotonic() + 20
             self._set_bridge("Bridge çalışmıyor", RED)
             self.notify(str(error), RED, [("Yeniden dene", self.start_bridge)], key="bridge")
-        self.background(action, done, failed)
+        self.background(work, done, failed)
 
     def _set_bridge(self, text, colour):
         self.bridge_state = (text, colour)
@@ -251,7 +249,7 @@ class HiveApp:
         self._set_bridge("Bridge çalışıyor", GREEN)
         if version_key(data["version"]) > version_key(VERSION) and self.banner_key != "restart":
             # Installed from a terminal while this older window stayed open.
-            self.notify(f"AI HIVE {data['version']} kuruldu, ama bu pencere hâlâ {VERSION}.", AMBER,
+            self.notify(f"AI HIVE {data['version']} kuruldu, ama bu pencere hâlâ {VERSION}.", ORANGE,
                         [("Yeniden başlat", self.restart)], key="restart")
         if self.banner_key == "bridge":
             self.hide_banner()
@@ -283,19 +281,33 @@ class HiveApp:
         style.theme_use("clam")
         style.configure(".", background=PANEL, foreground=TEXT, font=self.font(10), bordercolor=LINE,
                         lightcolor=PANEL, darkcolor=PANEL, troughcolor=FIELD, focuscolor=BLUE)
-        for name in ("TCheckbutton", "TRadiobutton"):
-            style.configure(name, background=PANEL, foreground=TEXT, indicatorbackground=FIELD,
-                            indicatorforeground=BLUE, padding=3)
-            style.map(name, background=[("active", HOVER)], foreground=[("disabled", MUTED)],
-                      indicatorbackground=[("selected", FIELD)])
+        style.element_create("Hive.tick", "image", self.images.tick(False), ("selected", self.images.tick(True)),
+                             sticky="w")
+        style.layout("TCheckbutton", [("Checkbutton.focus", {"sticky": "nsew", "children": [
+            ("Hive.tick", {"side": "left", "sticky": ""}),
+            ("Checkbutton.label", {"side": "left", "sticky": "nsew"})]})])
+        style.configure("TCheckbutton", background=PANEL, foreground=TEXT, padding=3)
+        style.map("TCheckbutton", background=[("active", PANEL)], foreground=[("disabled", MUTED)])
+        for colour in (PANEL, RAISED):
+            radius = self.px(14)
+            style.element_create(f"Hive{colour}.panel", "image", self.images.box(colour, None, 14, 400), border=radius,
+                                 width=2 * radius, height=2 * radius,
+                                 sticky="nsew")
+            style.layout(f"Hive{colour}.TFrame", [(f"Hive{colour}.panel", {"sticky": "nsew"})])
+            style.configure(f"Hive{colour}.TFrame", background=BG)
         for name in ("TCombobox", "TSpinbox"):
-            style.configure(name, fieldbackground=FIELD, background=HOVER, foreground=TEXT, arrowcolor=TEXT,
+            style.configure(name, fieldbackground=FIELD, background=RAISED, foreground=TEXT, arrowcolor=TEXT,
                             padding=5, selectbackground=FIELD, selectforeground=TEXT, insertcolor=TEXT)
             style.map(name, fieldbackground=[("readonly", FIELD)], foreground=[("readonly", TEXT)])
-        style.configure("Vertical.TScrollbar", background=LINE, arrowcolor=MUTED, troughcolor=PANEL,
-                        bordercolor=PANEL, gripcount=0)
-        style.map("Vertical.TScrollbar", background=[("active", GREY), ("disabled", PANEL)])
-        for option, value in (("background", FIELD), ("foreground", TEXT), ("selectBackground", ACCENT),
+        thumb = self.images.box
+        style.element_create("Hive.thumb", "image", thumb(LINE, None, 4), ("disabled", thumb(PANEL, None, 4)),
+                             ("active", thumb(GREY, None, 4)), border=self.px(4), width=self.px(10),
+                             height=self.px(24), sticky="nsew")
+        style.layout("Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+            ("Hive.thumb", {"expand": "1", "sticky": "nsew"})]})])
+        style.configure("Vertical.TScrollbar", background=PANEL, troughcolor=PANEL, bordercolor=PANEL,
+                        lightcolor=PANEL, darkcolor=PANEL)
+        for option, value in (("background", FIELD), ("foreground", TEXT), ("selectBackground", SELECT),
                               ("selectForeground", TEXT)):
             self.root.option_add(f"*TCombobox*Listbox.{option}", value)
 
@@ -314,26 +326,93 @@ class HiveApp:
     def label(self, parent, text="", size=10, colour=TEXT, bold=False, **options):
         return tk.Label(parent, text=text, bg=parent["bg"], fg=colour, font=self.font(size, bold), **options)
 
-    def button(self, parent, text, command, primary=False, colour=TEXT, size=9, **options):
-        background = ACCENT if primary else HOVER
-        return tk.Button(parent, text=text, command=command, bg=background, fg=colour, font=self.font(size, primary),
-                         activebackground="#3b82dd" if primary else LINE, activeforeground=TEXT,
-                         disabledforeground=GREY, relief="flat", bd=0, highlightthickness=1,
-                         highlightbackground=parent["bg"], highlightcolor=BLUE, cursor="hand2",
-                         padx=options.pop("padx", self.px(12)), pady=options.pop("pady", self.px(6)), **options)
+    def button(self, parent, text, command, primary=False, colour=TEXT, size=9, padx=None, pady=None, quiet=False):
+        padx, pady = self.px(12) if padx is None else padx, self.px(6) if pady is None else pady
+        button = ttk.Button(parent, text=text, command=command, cursor="hand2")
+        button.look = (parent["bg"], colour, size, padx, pady, quiet)
+        self.emphasise(button, primary)
+        return button
 
-    def panel(self, parent, title=None):
-        frame = tk.Frame(parent, bg=PANEL, highlightbackground=LINE, highlightthickness=1)
+    def emphasise(self, button, primary):
+        """Show a button as the main action or the open tab, or as an ordinary one."""
+        below, colour, size, padx, pady, quiet = button.look
+        fill = HONEY if primary else below if quiet else RAISED if below != RAISED else LINE
+        over = HONEY_LIGHT if primary else mix(fill, TEXT, .12)
+        name = f"{fill}{below}{colour}{size}-{padx}-{pady}.TButton"
+        style = ttk.Style(self.root)
+        element = f"Hive{fill}{below}.button"
+        if element not in style.element_names():
+            box = self.images.box
+            style.element_create(element, "image", box(fill), ("disabled", box(mix(fill, below, .65))),
+                                 ("pressed", box(fill)), ("active", box(over)),
+                                 ("focus", box(fill, TEXT if primary else HONEY)), border=self.px(8), padding=0,
+                                 width=self.px(16), height=self.px(16), sticky="nsew")
+        if name not in self.styles:
+            self.styles.add(name)
+            style.layout(name, [(element, {"sticky": "nsew", "children": [
+                ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]})]})])
+            style.configure(name, background=below, foreground=INK if primary else colour, anchor="center", width=0,
+                            font=self.font(size, primary), padding=(padx, pady))
+            style.map(name, background=[], foreground=[("disabled", GREY)])
+        button.config(style=name)
+
+    def panel(self, parent, title=None, colour=PANEL):
+        """A rounded panel. The returned frame is placed like any other widget."""
+        outer = ttk.Frame(parent, style=f"Hive{colour}.TFrame", padding=self.px(5))
+        frame = tk.Frame(outer, bg=colour)
+        frame.pack(fill="both", expand=True)
+        frame.outer, frame.pack, frame.grid, frame.pack_forget = outer, outer.pack, outer.grid, outer.pack_forget
         if title:
-            self.label(frame, title, 10, TEXT, True).pack(anchor="w", padx=self.px(14), pady=(self.px(12), self.px(6)))
+            self.label(frame, title, 11, TEXT, True).pack(anchor="w", padx=self.px(11), pady=(self.px(8), self.px(6)))
         return frame
+
+    def cell(self, parent, site, width=34, size=9, active=True, text=None, edge=None):
+        """A honeycomb cell in the colour of an AI; empty while it is not connected."""
+        colour = SITES.get(site, ("", MUTED))[1]
+        image = (self.images.hexagon(width, colour, edge, 3) if active else
+                 self.images.hexagon(width, mix(parent["bg"], colour, .1), mix(parent["bg"], colour, .5)))
+        return tk.Label(parent, image=image, text=site[:2] if text is None else text, compound="center", bd=0, padx=0,
+                        pady=0, highlightthickness=0, bg=parent["bg"], fg=INK if active else mix(MUTED, colour, .5),
+                        font=self.font(size, active))
+
+    def scroller(self, parent, height=None):
+        """A frame that scrolls when it is taller than its place."""
+        canvas = tk.Canvas(parent, bg=parent["bg"], highlightthickness=0, bd=0, height=height or 10, width=10)
+        bar = ttk.Scrollbar(parent, command=canvas.yview)
+        inner = tk.Frame(canvas, bg=parent["bg"])
+        item = canvas.create_window(0, 0, window=inner, anchor="nw")
+
+        def moved(first, last):
+            bar.set(first, last)
+            if float(first) <= 0 and float(last) >= 1:
+                bar.pack_forget()
+            elif not bar.winfo_manager():
+                bar.pack(side="right", fill="y", before=canvas)
+
+        def wheel(event):
+            inside = str(event.widget).startswith(str(canvas))
+            if inside and canvas.yview() != (0.0, 1.0):
+                canvas.yview_scroll(-1 if event.num == 4 or event.delta > 0 else 1, "units")
+        canvas.configure(yscrollcommand=moved, yscrollincrement=self.px(24))
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width))
+        inner.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
+        for sequence in ("<Button-4>", "<Button-5>", "<MouseWheel>"):
+            self.root.bind_all(sequence, wheel, add="+")
+        canvas.pack(side="left", fill="both", expand=True)
+        return inner
+
+    def entry_box(self, parent, height):
+        return tk.Text(parent, height=height, bg=FIELD, fg=TEXT, insertbackground=HONEY, relief="flat", bd=0,
+                       highlightthickness=1, highlightbackground=LINE, highlightcolor=HONEY, wrap="word",
+                       padx=self.px(12), pady=self.px(8), font=self.font(11), undo=True,
+                       selectbackground=SELECT, selectforeground=TEXT)
 
     def text_area(self, parent, **options):
         """A read-only text field with a scrollbar; its text can be selected."""
         holder = tk.Frame(parent, bg=FIELD)
         area = tk.Text(holder, bg=FIELD, fg=TEXT, relief="flat", bd=0, highlightthickness=0, wrap="word",
                        font=self.font(11), padx=self.px(14), pady=self.px(10), spacing3=self.px(3),
-                       insertbackground=TEXT, selectbackground=ACCENT, selectforeground=TEXT,
+                       insertbackground=TEXT, selectbackground=SELECT, selectforeground=TEXT,
                        state="disabled", cursor="arrow", **options)
         bar = ttk.Scrollbar(holder, command=area.yview)
         area.configure(yscrollcommand=bar.set)
@@ -352,11 +431,11 @@ class HiveApp:
         self.label(top, "AI HIVE", 18, TEXT, True).pack(side="left")
         self.label(top, f"sürüm {VERSION}", 9, MUTED).pack(side="left", padx=self.px(10), pady=(self.px(7), 0))
         self.button(top, "Ayarlar", self.open_settings).pack(side="right")
-        self.bridge_pill = self.label(top, "", 10, AMBER, True)
+        self.bridge_pill = self.label(top, "", 10, ORANGE, True)
         self.bridge_pill.pack(side="right", padx=pad)
         self._set_bridge(*self.bridge_state)
 
-        self.banner = tk.Frame(self.root, bg=HOVER, highlightthickness=1, highlightbackground=LINE)
+        self.banner = self.panel(self.root, colour=RAISED)
 
         self.body = body = tk.Frame(self.root, bg=BG)
         body.pack(fill="both", expand=True, padx=pad, pady=(0, pad))
@@ -377,10 +456,11 @@ class HiveApp:
     def _build_left(self, parent):
         card = self.panel(parent, "Yapay zekâlar")
         card.pack(fill="both", expand=True)
-        self.agent_list = tk.Frame(card, bg=PANEL)
-        self.agent_list.pack(fill="x", padx=self.px(8))
         footer = tk.Frame(card, bg=PANEL)
-        footer.pack(side="bottom", fill="x", padx=self.px(12), pady=self.px(12))
+        footer.pack(side="bottom", fill="x", padx=self.px(8), pady=self.px(8))
+        middle = tk.Frame(card, bg=PANEL)
+        middle.pack(fill="both", expand=True, padx=self.px(4))
+        self.agent_list = self.scroller(middle)
         self.agent_hint = self.label(footer, "", 9, MUTED, wraplength=self.px(236), justify="left", anchor="w")
         self.agent_hint.pack(fill="x", pady=(0, self.px(8)))
         self.button(footer, "Firefox eklentisini bağla", self.open_addon_help).pack(fill="x")
@@ -399,8 +479,10 @@ class HiveApp:
             self.tabs[name].pack(side="left", padx=(0, self.px(6)))
         self.button(tabs, "Dışa aktar", self.export).pack(side="right")
         self.pages["chat"], self.feed = self.text_area(card, width=20, height=5)
-        for tag, colour in [("you", AMBER), ("hive", MUTED), *((site, colour) for site, (_, colour) in SITES.items())]:
+        for tag, colour in [("you", HONEY), ("hive", MUTED), *((site, colour) for site, (_, colour, _) in SITES.items())]:
             self.feed.tag_configure(tag, foreground=colour, font=self.font(10, True), spacing1=self.px(8))
+        self.feed.tag_configure("mine", background=RAISED, lmargin1=self.px(14), lmargin2=self.px(14),
+                                rmargin=self.px(14), lmargincolor=RAISED, rmargincolor=RAISED, spacing1=self.px(2))
         self.feed.tag_configure("muted", foreground=MUTED, font=self.font(9))
         self.feed.tag_configure("bad", foreground=RED, font=self.font(10))
         self.feed.tag_configure("copy", foreground=BLUE, font=self.font(9))
@@ -411,10 +493,7 @@ class HiveApp:
         self._build_project(card)
 
         compose.grid_columnconfigure(0, weight=1)
-        self.prompt = tk.Text(compose, height=4, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", bd=0,
-                              highlightthickness=1, highlightbackground=LINE, highlightcolor=BLUE, wrap="word",
-                              padx=self.px(12), pady=self.px(8), font=self.font(11), undo=True,
-                              selectbackground=ACCENT, selectforeground=TEXT)
+        self.prompt = self.entry_box(compose, 4)
         self.prompt.grid(row=0, column=0, sticky="nsew", padx=(self.px(12), self.px(8)), pady=(self.px(12), self.px(6)))
         self.prompt.bind("<Control-Return>", lambda _event: (self.send(), "break")[1])
         self.prompt.bind("<Control-a>", lambda _event: (self.prompt.tag_add("sel", "1.0", "end-1c"), "break")[1])
@@ -450,41 +529,54 @@ class HiveApp:
 
     def _build_project(self, card):
         page = self.pages["project"] = tk.Frame(card, bg=PANEL)
-        form = tk.Frame(page, bg=PANEL)
-        form.pack(side="bottom", fill="x", padx=self.px(12), pady=self.px(10))
-        self.label(form, "Ne yapılsın?", 9, MUTED).pack(anchor="w")
-        self.goal = tk.Text(form, height=4, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", bd=0,
-                            highlightthickness=1, highlightbackground=LINE, highlightcolor=BLUE, wrap="word",
-                            padx=self.px(12), pady=self.px(8), font=self.font(11), undo=True,
-                            selectbackground=ACCENT, selectforeground=TEXT)
-        self.goal.pack(fill="x", pady=(self.px(4), self.px(8)))
-        row = tk.Frame(form, bg=PANEL)
-        row.pack(fill="x")
-        self.role_boxes = {}
-        for role, title in (("planner", "Fikir ve inceleme"), ("coder", "Kod")):
-            self.label(row, title, 9, MUTED).pack(side="left", padx=(0, self.px(6)))
-            box = self.role_boxes[role] = ttk.Combobox(row, state="readonly", width=14, font=self.font(10))
-            box.pack(side="left", padx=(0, self.px(12)))
-        row = tk.Frame(form, bg=PANEL)
-        row.pack(fill="x", pady=(self.px(10), 0))
-        self.project_start = self.button(row, "Projeyi başlat", self.start_project, primary=True)
+        # Before a project: describe it and choose the team.
+        setup = self.project_setup = tk.Frame(page, bg=PANEL)
+        row = tk.Frame(setup, bg=PANEL)
+        row.pack(side="bottom", fill="x", padx=self.px(12), pady=self.px(10))
+        self.project_start = self.button(row, "Projeyi başlat", self.start_project, primary=True, size=11)
         self.project_start.pack(side="left")
-        self.project_toggle = self.button(row, "Duraklat", self.toggle_project)
-        self.project_toggle.pack(side="left", padx=self.px(6))
-        self.project_stop = self.button(row, "Bitir", lambda: self.control_project("stop"), colour=RED)
-        self.project_stop.pack(side="left")
-        self.limit_box = ttk.Spinbox(row, from_=4, to=200, increment=2, width=5)
-        self.limit_box.set(30)
+        self.limit_box = ttk.Spinbox(row, from_=4, to=400, increment=4, width=5)
+        self.limit_box.set(40)
         self.limit_box.pack(side="right")
         self.label(row, "En çok mesaj", 9, MUTED).pack(side="right", padx=(0, self.px(6)))
-        self.project_info = self.label(page, "", 10, MUTED, anchor="w", justify="left")
+        self.team_info = self.label(setup, "", 9, MUTED, anchor="w", justify="left")
+        self.team_info.pack(side="bottom", fill="x", padx=self.px(12), pady=(self.px(8), 0))
+        self.team_info.bind("<Configure>", lambda event: event.widget.config(wraplength=event.width - 4))
+        self.label(setup, "Ne yapılsın?", 11, TEXT, True).pack(anchor="w", padx=self.px(12))
+        self.goal = self.entry_box(setup, 4)
+        self.goal.pack(fill="x", padx=self.px(12), pady=(self.px(6), self.px(14)))
+        self.label(setup, "Ekip", 11, TEXT, True).pack(anchor="w", padx=self.px(12))
+        advice = self.label(setup, "Her göreve bir veya daha çok AI seç. İlk seçtiğin fikir AI'ı lider olur: planı yazar, "
+                            "kodu onaylar.", 9, MUTED, justify="left", anchor="w")
+        advice.pack(fill="x", padx=self.px(12), pady=(0, self.px(6)))
+        advice.bind("<Configure>", lambda event: event.widget.config(wraplength=event.width - 4))
+        holder = tk.Frame(setup, bg=PANEL)
+        holder.pack(fill="both", expand=True, padx=self.px(8))
+        self.team_list = self.scroller(holder)
+        self.team, self.team_signature, self.team_touched = {role: [] for role in ROLES}, None, False
+        # During and after a project: who is working, how far it is, and what was written.
+        run = self.project_run = tk.Frame(page, bg=PANEL)
+        row = tk.Frame(run, bg=PANEL)
+        row.pack(side="bottom", fill="x", padx=self.px(12), pady=self.px(10))
+        self.project_toggle = self.button(row, "Duraklat", self.toggle_project)
+        self.project_toggle.pack(side="left")
+        self.project_skip = self.button(row, "Yanıt vermeyeni atla", lambda: self.control_project("skip"))
+        self.project_stop = self.button(row, "Bitir", lambda: self.control_project("stop"), colour=RED)
+        self.project_stop.pack(side="left", padx=self.px(6))
+        self.project_new = self.button(row, "Yeni proje", self.new_project, primary=True)
+        self.project_info = self.label(run, "", 11, MUTED, True, anchor="w", justify="left")
+        self.project_info.pack(fill="x", padx=self.px(12))
         self.project_info.bind("<Configure>", lambda event: event.widget.config(wraplength=event.width - 4))
-        self.project_info.pack(fill="x", padx=self.px(14), pady=(0, self.px(8)))
-        holder, self.project_feed = self.text_area(page, width=20, height=5)
+        self.section_bar = tk.Frame(run, bg=PANEL)
+        self.section_bar.pack(fill="x", padx=self.px(12), pady=self.px(8))
+        self.crew = tk.Frame(run, bg=PANEL)
+        self.crew.pack(fill="x", padx=self.px(12), pady=(0, self.px(8)))
+        holder, self.project_feed = self.text_area(run, width=20, height=5)
         holder.pack(fill="both", expand=True)
-        for site, (_, colour) in SITES.items():
+        for site, (_, colour, _) in SITES.items():
             self.project_feed.tag_configure(site, foreground=colour, font=self.font(10, True), spacing1=self.px(8))
         self.project_feed.tag_configure("muted", foreground=MUTED, font=self.font(9))
+        self.project_dismissed = None
 
     def _build_right(self, parent):
         task = self.panel(parent, "Görev durumu")
@@ -509,13 +601,13 @@ class HiveApp:
     def show_page(self, name):
         for key, page in self.pages.items():
             page.pack_forget()
-            self.tabs[key].config(bg=ACCENT if key == name else HOVER)
+            self.emphasise(self.tabs[key], key == name)
         self.pages[name].pack(fill="both", expand=True, padx=self.px(2), pady=(0, self.px(2)))
         # The project page has its own text box; two at once would be confusing.
         if name == "project":
             self.compose.pack_forget()
         else:
-            self.compose.pack(side="bottom", fill="x", pady=(self.px(12), 0), before=self.feed_card)
+            self.compose.pack(side="bottom", fill="x", pady=(self.px(12), 0), before=self.feed_card.outer)
 
     # -- banner ----------------------------------------------------------
     def notify(self, text, colour=TEXT, actions=(), key=None):
@@ -550,7 +642,7 @@ class HiveApp:
             self.hide_banner()
             self.background(lambda: api("/api/pair/decide", {"origin": origin, "allow": allow}))
         self.notify("Firefox'taki AI HIVE eklentisi bu uygulamaya bağlanmak istiyor. "
-                    "Eklentiyi sen yüklediysen izin ver.", AMBER,
+                    "Eklentiyi sen yüklediysen izin ver.", ORANGE,
                     [("İzin ver", lambda: decide(True)), ("Reddet", lambda: decide(False))], key="pair:" + origin)
 
     # -- rendering -------------------------------------------------------
@@ -571,14 +663,13 @@ class HiveApp:
         order = list(SITES)
         rows = []
         for site in order + sorted({a["site"] for a in self.agents} - set(order)):
-            sessions = [a for a in self.agents if a["site"] == site and a["status"] != "disconnected"]
-            rows += [(site, agent) for agent in sessions] or [(site, None)]
+            rows += [(site, a) for a in self.agents if a["site"] == site and a["status"] != "disconnected"]
         signature = [(site, agent and (agent["id"], agent["label"], agent["role"], agent_status(agent)),
                       site in self.deselected) for site, agent in rows] + [self._extension_online()]
         ready = [a for a in self._chosen() if a["online"]]
         names = ", ".join(a["label"] for a in ready)
         self.target_info.config(text=f"Gönderilecek: {names}" if ready else "Seçili ve bağlı AI yok",
-                                fg=MUTED if ready else AMBER)
+                                fg=MUTED if ready else ORANGE)
         if signature == self.agent_signature:
             return
         self.agent_signature = signature
@@ -586,6 +677,8 @@ class HiveApp:
             child.destroy()
         for site, agent in rows:
             self._agent_row(site, agent)
+        present = {site for site, _ in rows}
+        self._honeycomb([site for site in order if site not in present], bool(rows))
         connected = sum(1 for _, agent in rows if agent and agent["online"])
         self.agent_hint.config(text=(
             "Mesajın işaretli AI'lara gider. Sekmeleri Firefox'ta açık tut." if connected else
@@ -595,25 +688,53 @@ class HiveApp:
 
     def _agent_row(self, site, agent):
         row = tk.Frame(self.agent_list, bg=PANEL)
-        row.pack(fill="x", pady=self.px(4))
-        row.grid_columnconfigure(1, weight=1)
+        row.pack(fill="x", pady=self.px(5))
+        row.grid_columnconfigure(2, weight=1)
         chosen = tk.BooleanVar(self.root, site not in self.deselected)
         box = ttk.Checkbutton(row, variable=chosen, command=lambda: self.choose(site, chosen.get()))
         box.variable = chosen           # keep a reference, or Tk shows a mixed state
         box.grid(row=0, column=0, rowspan=2, padx=(self.px(4), 0))
-        text, colour = agent_status(agent) if agent else ("Bağlı değil", GREY)
-        name = agent["label"] if agent else site
-        if agent and agent["role"] != "Genel":
-            name += f" · {agent['role']}"
-        self.label(row, name, 11, TEXT if agent else MUTED, True, anchor="w").grid(row=0, column=1, sticky="w")
-        self.label(row, "●  " + text, 9, colour, anchor="w", justify="left", wraplength=self.px(150)).grid(
-            row=1, column=1, sticky="w")
-        if agent:
-            self.button(row, "Düzenle", lambda: self.edit_agent(agent), padx=self.px(7), pady=self.px(3)).grid(
-                row=0, column=2, rowspan=2, padx=self.px(4))
-        elif site in SITES:
-            self.button(row, "Aç", lambda: self.open_firefox(SITES[site][0]), padx=self.px(10), pady=self.px(3)).grid(
-                row=0, column=2, rowspan=2, padx=self.px(4))
+        self.cell(row, site, active=agent["online"]).grid(row=0, column=1, rowspan=2, padx=(0, self.px(8)))
+        text, colour = agent_status(agent)
+        name = agent["label"] + (f", {agent['role']}" if agent["role"] != "Genel" else "")
+        self.label(row, name, 11, TEXT, True, anchor="w").grid(row=0, column=2, sticky="w")
+        self.label(row, text, 9, colour, anchor="w", justify="left", wraplength=self.px(108)).grid(
+            row=1, column=2, sticky="w")
+        self.button(row, "Düzenle", lambda: self.edit_agent(agent), size=8, padx=self.px(4), pady=self.px(3),
+                    quiet=True).grid(
+            row=0, column=3, rowspan=2)
+
+    def _honeycomb(self, sites, more):
+        """The AIs without an open tab. A click opens the site in Firefox."""
+        if not sites:
+            return
+        self.label(self.agent_list, "Açmak için tıkla" if not more else "Eklemek için tıkla", 9, MUTED).pack(
+            anchor="w", padx=self.px(6), pady=(self.px(10) if more else 0, self.px(6)))
+        comb = tk.Frame(self.agent_list, bg=PANEL)
+        comb.pack(fill="x")
+        width, gap = self.px(74), self.px(3)
+        step, x, y, count = width + gap, 0, 0, 0
+        canvas = tk.Canvas(comb, bg=PANEL, highlightthickness=0, bd=0, width=step * 3)
+        canvas.pack(anchor="w", padx=self.px(2))
+        for site in sites:
+            colour = SITES[site][1]
+            plain = self.images.hexagon(74, mix(PANEL, colour, .1), mix(PANEL, colour, .45))
+            over = self.images.hexagon(74, mix(PANEL, colour, .3), colour)
+            left = x * step + (step // 2 if y % 2 else 0)
+            top = int(y * step * .866)
+            tag = f"cell{count}"
+            picture = canvas.create_image(left, top, image=plain, anchor="nw", tags=tag)
+            canvas.create_text(left + width // 2, top + int(width * .577), text=site, fill=mix(colour, TEXT, .35),
+                               font=self.font(9, True), tags=tag)
+            canvas.tag_bind(tag, "<Enter>", lambda _event, item=picture, image=over: (
+                canvas.itemconfigure(item, image=image), canvas.config(cursor="hand2")))
+            canvas.tag_bind(tag, "<Leave>", lambda _event, item=picture, image=plain: (
+                canvas.itemconfigure(item, image=image), canvas.config(cursor="")))
+            canvas.tag_bind(tag, "<Button-1>", lambda _event, url=SITES[site][0]: self.open_firefox(url))
+            count, x = count + 1, x + 1
+            if x == (2 if y % 2 else 3) and count < len(sites):
+                x, y = 0, y + 1
+        canvas.config(height=int(y * step * .866 + width * 1.16) + 2)
 
     def _copy_mark(self, widget, text):
         tag = f"copy{len(self.copy_targets)}"
@@ -657,11 +778,14 @@ class HiveApp:
                 feed.insert("end", "Sen" + (" (web sayfasında)" if turn["kind"] == "web" else ""), "you")
                 feed.insert("end", f"   {stamp}", "muted")
                 self._copy_mark(feed, turn["text"])
-                feed.insert("end", "\n" + turn["text"] + "\n")
+                feed.insert("end", "\n")
+                feed.insert("end", turn["text"] + "\n", "mine")
             for entry in turn["recipients"].values():
                 tag = entry["site"] if entry["site"] in SITES else "hive"
                 for number, answer in enumerate(entry["answers"]):
-                    feed.insert("end", entry["label"], tag)
+                    feed.image_create("end", image=self.images.hexagon(13, SITES.get(entry["site"], ("", MUTED))[1]))
+                    feed.tag_add(tag, "end-2c")     # the space above belongs to the first character
+                    feed.insert("end", "  " + entry["label"], tag)
                     if number:
                         feed.insert("end", "   diğer yanıtları gördükten sonra", "muted")
                     self._copy_mark(feed, answer)
@@ -740,61 +864,43 @@ class HiveApp:
         project = self.project
         state = project["state"] if project else None
         is_open = state in ("running", "paused")
-        online = [a for a in self.agents if a["online"]]
-        self.role_choices = {a["label"] if sum(b["label"] == a["label"] for b in online) == 1
-                             else f"{a['label']} ({a['id'][:4]})": a["id"] for a in online}
-        names = list(self.role_choices)
-        for index, (role, box) in enumerate(self.role_boxes.items()):
-            box["values"] = names
-            if is_open:
-                box.set(project[role]["label"])
-            elif box.get() not in names:
-                other = self.role_boxes["coder" if role == "planner" else "planner"].get()
-                free = [name for name in names if name != other]
-                # Claude writes the code and ChatGPT plans unless the person chooses otherwise.
-                wanted = ("ChatGPT", "Claude")[index]
-                box.set(wanted if wanted in free else free[0] if free else "")
-            box.config(state="disabled" if is_open else "readonly")
-        self.project_start.config(state="normal" if not is_open and len(names) >= 2 else "disabled")
-        self.project_toggle.config(state="normal" if is_open else "disabled",
-                                   text="Devam et" if state == "paused" else "Duraklat")
-        self.project_stop.config(state="normal" if is_open else "disabled")
-        if project:
-            text, colour = PROJECT_STATES[state]
-            total = max(len(project["sections"]), project["section"])
-            where = "Plan hazırlanıyor" if project["step"] == "plan" else f"Bölüm {project['section']}/{total}"
-            text += f" · {where} · {project['sent']}/{project['allowed']} mesaj"
-            if project["reason"]:
-                text += "\n" + project["reason"]
-            elif state == "running":
-                writer = project["coder" if project["step"] == "code" else "planner"]["label"]
-                text += f"\nSıra {writer} üzerinde"
-            self.project_info.config(text=text, fg=colour)
-        else:
-            self.project_info.config(fg=MUTED if len(names) >= 2 else AMBER, text=(
-                "Bir AI projeyi bölümlere ayırır ve görevi yazar, öbürü kodu yazar. Kod incelemeye döner, sonra sıradaki "
-                "bölüme geçilir. Her adım ilgili hesapta bir mesaj harcar." if len(names) >= 2 else
-                "Proje için iki AI'ın bağlı ve hazır olması gerekiyor."))
+        showing = bool(project) and (is_open or project["id"] != self.project_dismissed)
+        wanted, other = (self.project_run, self.project_setup) if showing else (self.project_setup, self.project_run)
+        if not wanted.winfo_manager():
+            other.pack_forget()
+            wanted.pack(fill="both", expand=True)
+        self._render_team()
         seen = project and (project["id"], state, project["reason"])
         if seen != self.project_state:
             before, self.project_state = self.project_state, seen
+            if self.banner_key == "project":
+                self.hide_banner()
             if before and project and before[0] == project["id"]:
                 if state == "done":
-                    self.notify("Proje tamamlandı.", GREEN, [("Projeyi gör", lambda: self.show_page("project"))])
+                    self.notify("Proje tamamlandı.", GREEN, [("Projeyi gör", lambda: self.show_page("project"))], key="project")
                 elif state == "paused" and project["reason"] != "Sen duraklattın":
-                    self.notify("Proje duraklatıldı: " + project["reason"], AMBER,
-                                [("Projeyi gör", lambda: self.show_page("project"))])
-        shown = project and (project["id"], len(project["steps"]))
+                    self.notify("Proje duraklatıldı: " + project["reason"], ORANGE,
+                                [("Projeyi gör", lambda: self.show_page("project"))], key="project")
+        shown = project and (project["id"], state, project["reason"], project["step"], project["section"],
+                             project["fixes"], project["sent"], project["allowed"], len(project["steps"]),
+                             sorted(project["waiting"]))
         if shown == self.project_shown:
             return
-        self.project_shown, feed = shown, self.project_feed
+        grown = not (shown and self.project_shown) or shown[0] != self.project_shown[0] or shown[8] != self.project_shown[8]
+        self.project_shown = shown
+        if project:
+            self._render_progress(project, state, is_open)
+        if not grown:
+            return
+        feed = self.project_feed
         bottom, line = feed.yview()[1], feed.index("@0,0")
         feed.config(state="normal")
         for child in feed.winfo_children():
             child.destroy()
         feed.delete("1.0", "end")
         for item in project["steps"] if project else ():
-            feed.insert("end", item["label"], item["site"])
+            feed.window_create("end", window=self.cell(feed, item["site"], 26, 8), padx=self.px(2))
+            feed.insert("end", "  " + item["label"], item["site"])
             feed.insert("end", f"   {item['title']}   ", "muted")
             feed.window_create("end", window=self.button(
                 feed, "Kopyala", lambda value=item["text"]: self.copy(value), size=8, padx=self.px(6), pady=0))
@@ -804,6 +910,115 @@ class HiveApp:
             feed.see("end")
         else:
             feed.yview(line)
+
+    def _render_progress(self, project, state, is_open):
+        """Status line, one bar per section, and the team with the AIs at work in full colour."""
+        people = project["people"]
+        text, colour = PROJECT_STATES[state]
+        if project["reason"] and state == "paused":
+            text += ": " + project["reason"]
+        elif state == "running":
+            names = ", ".join(people[int(index)]["label"] for index in project["waiting"])
+            text = f"{names} yazıyor" if names else text
+        self.project_info.config(text=f"{text}   ({project['sent']}/{project['allowed']} mesaj)", fg=colour)
+        self.project_toggle.config(text="Devam et" if state == "paused" else "Duraklat")
+        self.emphasise(self.project_toggle, state == "paused")
+        for button, wanted in ((self.project_toggle, is_open), (self.project_skip, project.get("skippable") and
+                               state == "paused"), (self.project_stop, is_open), (self.project_new, not is_open)):
+            button.pack_forget()
+            if wanted:
+                button.pack(side="left", padx=(0, self.px(6)))
+
+        for child in (*self.section_bar.winfo_children(), *self.crew.winfo_children()):
+            child.destroy()
+        now = project["section"]
+        planning = project["step"] in ("ideas", "plan")
+        titles = project["sections"] + [""] * (now - len(project["sections"])) if not planning else []
+        for column in range(13):
+            self.section_bar.grid_columnconfigure(column, weight=0, uniform="")
+        for column, title in enumerate(titles):
+            done = column + 1 < now or state == "done"
+            current = column + 1 == now and not done
+            self.section_bar.grid_columnconfigure(column, weight=1, uniform="sections")
+            fill = HONEY if done else mix(PANEL, HONEY, .55) if current else RAISED
+            tk.Frame(self.section_bar, bg=fill, height=self.px(6)).grid(
+                row=0, column=column, sticky="ew", padx=(0, self.px(4)))
+            if len(titles) <= 6 or current:
+                wide = 1 if len(titles) <= 6 else min(4, len(titles) - column)
+                self.label(self.section_bar, f"{column + 1}. {title}" if title else f"{column + 1}. bölüm", 9,
+                           TEXT if current else MUTED, current, anchor="w", width=1).grid(
+                    row=1, column=column, columnspan=wide, sticky="ew", pady=(self.px(3), 0))
+        working = [int(index) for index in project["waiting"]] if is_open else []
+        doing = set(workers(project, project["step"]))
+        for role, title in ROLES.items():
+            if not project["roles"][role]:
+                continue
+            group = tk.Frame(self.crew, bg=PANEL)
+            group.pack(side="left", padx=(0, self.px(18)))
+            own = role == {"design": "designer", "code": "coder"}.get(project["step"], "planner")
+            self.label(group, title, 9, TEXT if own and is_open else MUTED, own and is_open).pack(
+                side="left", padx=(0, self.px(6)))
+            for index in project["roles"][role]:
+                busy = own and index in working and index in doing
+                self.cell(group, people[index]["site"], 32, 8, active=busy).pack(side="left", padx=self.px(1))
+
+    def _render_team(self):
+        """One row for each connected AI, with the three roles to switch on."""
+        online = [a for a in self.agents if a["online"]]
+        ids = [a["id"] for a in online]
+        for role in ROLES:
+            self.team[role] = [aid for aid in self.team[role] if aid in ids]
+        if not self.team_touched and len(online) >= 2:
+            # A start that works: ChatGPT plans, Claude codes, or else the first two that are there.
+            def pick(site, other=None):
+                free = [a for a in online if a["id"] != other]
+                return next((a["id"] for a in free if a["site"] == site), free[0]["id"])
+            coder = pick("Claude")
+            self.team = {"planner": [pick("ChatGPT", coder)], "designer": [], "coder": [coder]}
+        team = self.team
+        members = {aid for chosen in team.values() for aid in chosen}
+        ready = bool(team["planner"] and team["coder"] and len(members) >= 2)
+        self.project_start.config(state="normal" if ready else "disabled")
+        if len(online) < 2:
+            hint = "Proje için en az iki AI bağlı olmalı. Soldaki peteklerden birini aç ve oturum aç."
+        elif not ready:
+            hint = "En az bir fikir ve bir kod AI'ı seç; ikisi ayrı AI olsun."
+        else:
+            each = len(team["planner"]) + len(team["designer"]) + len(team["coder"])
+            hint = (f"Bu ekip bölüm başına en az {each} mesaj harcar; her düzeltme {len(team['coder']) + 1} mesaj daha "
+                    "ekler. Sınıra gelince proje durur ve sana sorar.")
+        self.team_info.config(text=hint, fg=MUTED if ready else ORANGE)
+        signature = [(a["id"], a["label"], [(role, team[role].index(a["id"]) if a["id"] in team[role] else None)
+                                            for role in ROLES]) for a in online]
+        if signature == self.team_signature:
+            return
+        self.team_signature = signature
+        for child in self.team_list.winfo_children():
+            child.destroy()
+        for agent in online:
+            row = tk.Frame(self.team_list, bg=PANEL)
+            row.pack(fill="x", pady=self.px(3))
+            chosen = agent["id"] in members
+            self.cell(row, agent["site"], 32, 9, active=chosen).pack(side="left", padx=(self.px(4), self.px(10)))
+            self.label(row, agent["label"], 11, TEXT if chosen else MUTED, chosen).pack(side="left")
+            for role, title in reversed(ROLES.items()):
+                picked = agent["id"] in team[role]
+                lead = role == "planner" and picked and team[role][0] == agent["id"]
+                toggle = self.button(row, "Lider" if lead else title, lambda r=role, a=agent["id"]: self.assign(r, a),
+                                     primary=picked, padx=self.px(7))
+                toggle.config(width=7)
+                toggle.pack(side="right", padx=self.px(3))
+
+    def assign(self, role, aid):
+        self.team_touched = True
+        chosen = self.team[role]
+        (chosen.remove if aid in chosen else chosen.append)(aid)
+        self._render_team()
+
+    def new_project(self):
+        self.project_dismissed = self.project and self.project["id"]
+        self._render_project()
+        self.goal.focus_set()
 
     def _turn_picked(self, _event=None):
         self.turn_box.selection_clear()
@@ -883,7 +1098,7 @@ class HiveApp:
             self.notify("Bridge çalışmıyor. Mesajın gönderilmedi ve kutuda duruyor.", RED)
             return
         if not self.status["settings"]["enabled"]:
-            self.notify("Mesaj gönderimi kapalı. Ayarlar'dan açabilirsin.", AMBER, [("Ayarlar", self.open_settings)])
+            self.notify("Mesaj gönderimi kapalı. Ayarlar'dan açabilirsin.", ORANGE, [("Ayarlar", self.open_settings)])
             return
         targets = [agent["id"] for agent in self._chosen() if agent["online"]]
         self.send_button.config(state="disabled")
@@ -891,7 +1106,7 @@ class HiveApp:
         def done(result):
             self.send_button.config(state="normal")
             if not result["recipients"]:
-                self.notify("Gönderilmedi: bağlı ve seçili bir AI yok. Mesajın kutuda duruyor.", AMBER,
+                self.notify("Gönderilmedi: bağlı ve seçili bir AI yok. Mesajın kutuda duruyor.", ORANGE,
                             [("Eklentiyi bağla", self.open_addon_help)])
                 return
             if self.prompt.get("1.0", "end").strip() == text:
@@ -914,13 +1129,13 @@ class HiveApp:
     def start_project(self):
         goal = self.goal.get("1.0", "end").strip()
         if not goal:
-            self.notify("Önce ne yapılacağını yaz.", AMBER)
+            self.notify("Önce ne yapılacağını yaz.", ORANGE)
             return
         if not (self.status and self.status["settings"]["enabled"]):
-            self.notify("Mesaj gönderimi kapalı veya Bridge çalışmıyor. Proje başlatılmadı.", AMBER)
+            self.notify("Mesaj gönderimi kapalı veya Bridge çalışmıyor. Proje başlatılmadı.", ORANGE)
             return
         data = {"goal": goal, "limit": self.limit_box.get(),
-                **{role: self.role_choices.get(box.get(), "") for role, box in self.role_boxes.items()}}
+                **{role: list(chosen) for role, chosen in self.team.items()}}
         self.project_start.config(state="disabled")
 
         def done(_result):
@@ -946,7 +1161,7 @@ class HiveApp:
     def export(self):
         project = self.project if self.pages["project"].winfo_manager() else None
         if not (project or self.history):
-            self.notify("Dışa aktarılacak mesaj yok.", AMBER)
+            self.notify("Dışa aktarılacak mesaj yok.", ORANGE)
             return
         path = filedialog.asksaveasfilename(parent=self.root, defaultextension=".md", initialfile="ai-hive-proje.md" if project else "ai-hive-sohbet.md",
                                             filetypes=[("Markdown", "*.md"), ("JSON", "*.json")])
@@ -1033,7 +1248,7 @@ class HiveApp:
                     self.button(row, text, command).pack(side="left", padx=(0, self.px(6)))
         self.label(window, "Firefox geçici eklentileri kapanışta kaldırır. Firefox'u yeniden açınca 1. ve 2. adımı "
                            "tekrarla. Kalıcı kurulum için eklentinin Mozilla tarafından imzalanması gerekir.",
-                   9, AMBER, wraplength=self.px(460), justify="left").pack(anchor="w", pady=self.px(12))
+                   9, ORANGE, wraplength=self.px(460), justify="left").pack(anchor="w", pady=self.px(12))
 
     def open_settings(self):
         if self.settings_window and self.settings_window.winfo_exists():
@@ -1136,7 +1351,7 @@ class HiveApp:
     def check_updates(self, manual=False):
         if ROOT_DIR != install_dir().resolve():
             if manual:
-                self.notify("Uygulama kaynak klasöründen çalışıyor; güncelleme yalnızca kurulu sürümde yapılır.", AMBER)
+                self.notify("Uygulama kaynak klasöründen çalışıyor; güncelleme yalnızca kurulu sürümde yapılır.", ORANGE)
             return
 
         def done(result):
@@ -1148,7 +1363,7 @@ class HiveApp:
 
         def failed(error):
             if manual:
-                self.notify("Güncelleme denetlenemedi. İnternet bağlantını kontrol et.", AMBER)
+                self.notify("Güncelleme denetlenemedi. İnternet bağlantını kontrol et.", ORANGE)
         self.background(lambda: self._updater("--check"), done, failed)
 
     def apply_update(self):
@@ -1294,7 +1509,8 @@ def main(arguments):
             app = HiveApp(root)
             root.report_callback_exception = crashed
             for number in (signal.SIGTERM, signal.SIGINT):
-                signal.signal(number, lambda *_args: app.close())
+                # Closed from the event loop, never in the middle of drawing.
+                signal.signal(number, lambda *_args: app.results.put((lambda _value: app.close(), None)))
             log.info("AI HIVE %s started (Tk %s)", VERSION, root.tk.call("info", "patchlevel"))
             root.mainloop()
             app.finish()

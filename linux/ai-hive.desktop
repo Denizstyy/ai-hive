@@ -2,8 +2,8 @@
 Version=1.0
 Type=Application
 Name=AI HIVE
-Comment=Send one question to ChatGPT, Claude, Gemini and Perplexity
-Comment[tr]=Tek soruyu ChatGPT, Claude, Gemini ve Perplexity'ye gönder
+Comment=Send one question to ChatGPT, Claude, Gemini and other AIs
+Comment[tr]=Tek soruyu ChatGPT, Claude, Gemini ve diğer AI'lara gönder
 Exec=ai-hive
 Icon=ai-hive
 Terminal=false
