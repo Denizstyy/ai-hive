@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from hive import extension  # noqa: E402
+from hive import extension, project as projects  # noqa: E402
 from hive.paths import HOST, PORT, ROOT, VERSION, pid_file, state_dir, write_private  # noqa: E402
 
 log = logging.getLogger("ai-hive.bridge")
@@ -40,6 +40,9 @@ QUEUE_TIMEOUT = 60          # the tab went away before it took the message
 DELIVERY_TIMEOUT = 90       # the tab took the message but never confirmed sending
 ANSWER_TIMEOUT = 900
 OPEN_STATES = ("queued", "delivering", "submitted", "answering")
+PROJECT_MESSAGES = (4, 200)  # smallest and largest message allowance
+PROJECT_KEYS = {"id", "goal", "planner", "coder", "limit", "allowed", "sent", "state", "reason", "step",
+                "section", "fixes", "sections", "plan", "steps", "turn_id"}
 DEFAULT_SETTINGS = {
     "enabled": True, "share_answers": True, "share_rounds": 1, "auto_send": False,
     "mode": "broadcast", "selected": [], "agent_profiles": {}, "save_history": True,
@@ -69,6 +72,7 @@ class Hub:
         self.turns = OrderedDict()
         self.settings = json.loads(json.dumps(DEFAULT_SETTINGS))
         self.talks = {}             # turn id -> progress of a running exchange
+        self.project = None         # the one project that two AIs work on
         self.seen = OrderedDict()
         self.events = deque(maxlen=50)
         self.pairing = {}
@@ -123,6 +127,11 @@ class Hub:
                 if entry.get("state") in OPEN_STATES:
                     entry.update(state="failed", reason="Bridge yeniden başlatıldı")
             self.turns[turn["id"]] = turn
+        project = saved.get("project")
+        if isinstance(project, dict) and PROJECT_KEYS <= set(project):
+            self.project = project
+            if project["state"] == "running":
+                project.update(state="paused", reason="Bridge yeniden başlatıldı")
         self.dirty = False
 
     def _save_secret(self):
@@ -139,7 +148,8 @@ class Hub:
                 return
             self.dirty = False
             kept = json.dumps(self.settings, ensure_ascii=False)
-            data = {"history": list(self.history), "turns": list(self.turns.values())}
+            data = {"history": list(self.history), "turns": list(self.turns.values()),
+                    "project": self.project}
             data = json.dumps(data if self.settings["save_history"] else {}, ensure_ascii=False)
         try:
             write_private(self.storage / "settings.json", kept)
@@ -295,6 +305,7 @@ class Hub:
                         self._set_state(turn, aid, "failed", "Yanıt zaman aşımına uğradı")
             for turn_id in list(self.talks):
                 self._advance(self.turns[turn_id])
+            self._project_step()
             for aid in [a for a, agent in self.agents.items() if now - agent["last_seen"] > 600]:
                 del self.agents[aid]
                 self.queues.pop(aid, None)
@@ -392,6 +403,7 @@ class Hub:
             if entry and entry["state"] in OPEN_STATES:
                 self._set_state(turn, aid, state, clean_text(data.get("reason"), 200))
                 self._advance(turn)
+                self._project_step()
         return {"ok": True}
 
     def response(self, data):
@@ -428,6 +440,7 @@ class Hub:
             del turn["recipients"][aid]["answers"][:-10]
             if turn_id in self.talks:
                 self.talks[turn_id]["fresh"][aid] = text
+            self._project_step()
             return {"ok": True, "forwarded": self._advance(turn)}
 
     def _mirror(self, turn, aid):
@@ -483,6 +496,135 @@ class Hub:
                     parts.append(f"{turn['recipients'][other]['label']} YANITI:\n{cut}")
             self._enqueue(turn, aid, "\n\n".join(parts), "HIVE CORE", "user")
         return True
+
+    # -- project mode: one AI plans and reviews, another writes the code ----
+    def start_project(self, data):
+        goal = clean_text(data.get("goal"), 20_000)
+        if not goal:
+            raise BadRequest("Önce projeyi anlat")
+        try:
+            limit = max(PROJECT_MESSAGES[0], min(PROJECT_MESSAGES[1], int(data.get("limit", 30))))
+        except (TypeError, ValueError, OverflowError):
+            raise BadRequest("Mesaj sınırı bir sayı olmalı") from None
+        with self.lock:
+            if self.project and self.project["state"] in ("running", "paused"):
+                raise BadRequest("Önce açık projeyi bitir")
+            people = {}
+            for role in ("planner", "coder"):
+                aid = clean_text(data.get(role), 100)
+                if aid not in self.agents or not self._usable(aid):
+                    raise BadRequest("Seçilen AI bağlı değil")
+                people[role] = {"id": aid, "site": self.agents[aid]["site"], "label": self._label(aid)}
+            if people["planner"]["id"] == people["coder"]["id"]:
+                raise BadRequest("Fikir ve kod için iki ayrı AI seç")
+            self.project = {"id": new_id(), "goal": goal, **people, "limit": limit, "allowed": limit, "sent": 0,
+                            "state": "running", "reason": "", "step": "plan", "section": 1, "fixes": 0,
+                            "sections": [], "plan": "", "steps": [], "turn_id": None, "time": time.time()}
+            self._event("info", "Proje başladı")
+            self._project_send()
+            return {"ok": True}
+
+    def control_project(self, data):
+        action = data.get("action")
+        with self.lock:
+            project = self.project
+            if not project or project["state"] not in ("running", "paused"):
+                raise BadRequest("Açık proje yok")
+            if action == "pause":
+                # An answer that is on its way is kept and used on continue.
+                self._project_pause("Sen duraklattın")
+            elif action == "continue":
+                if project["state"] == "paused":
+                    self._project_continue()
+            elif action == "stop":
+                turn = self.turns.get(project["turn_id"])
+                for aid, entry in (turn["recipients"].items() if turn else ()):
+                    self.queues[aid] = deque(x for x in self.queues.get(aid, ()) if x["turn_id"] != turn["id"])
+                    if entry["state"] in OPEN_STATES:
+                        self._set_state(turn, aid, "cancelled", "Proje bitirildi")
+                project.update(state="stopped", reason="Sen bitirdin")
+                self._event("info", "Proje bitirildi")
+            else:
+                raise BadRequest("invalid action")
+            self._changed()
+        return {"ok": True}
+
+    def _project_pause(self, reason):
+        self.project.update(state="paused", reason=reason)
+        self._event("info", "Proje duraklatıldı: " + reason)
+        self._changed()
+
+    def _project_entry(self):
+        turn = self.turns.get(self.project["turn_id"])
+        return next(iter(turn["recipients"].values()), None) if turn else None
+
+    def _project_continue(self):
+        project, entry = self.project, self._project_entry()
+        project.update(state="running", reason="")
+        if project["sent"] >= project["allowed"]:
+            project["allowed"] = project["sent"] + project["limit"]
+        if entry and (entry["answers"] or entry["state"] in OPEN_STATES):
+            self._project_step()
+        else:
+            self._project_send()
+
+    def _project_send(self):
+        """Give the current step to the AI that it belongs to."""
+        project = self.project
+        if project["sent"] >= project["allowed"]:
+            return self._project_pause(f"Mesaj sınırına ulaşıldı ({project['sent']} mesaj)")
+        role, other = ("coder", "planner") if project["step"] == "code" else ("planner", "coder")
+        person, recap = project[role], False
+        if person["id"] not in self.agents or self._age(person["id"]) >= DISCONNECTED_SECONDS:
+            # The tab was closed. Another tab of the same provider can take over.
+            aid = next((a for a in self.agents if self.agents[a]["site"] == person["site"]
+                        and a != project[other]["id"] and self._usable(a)), None)
+            if aid is None:
+                project["turn_id"] = None
+                return self._project_pause(f"{person['label']} sekmesi bağlı değil")
+            person["id"], recap = aid, bool(project["steps"])
+        text = projects.message(project, recap)
+        turn = self._new_turn("Proje · " + projects.name(project), "project")
+        project.update(turn_id=turn["id"], sent=project["sent"] + 1)
+        self._enqueue(turn, person["id"], text, "HIVE CORE", "user")
+        return None
+
+    def _project_step(self):
+        """Pass a finished answer on to the other AI, or pause when it did not come."""
+        project = self.project
+        if not project or project["state"] != "running":
+            return
+        entry = self._project_entry()
+        if entry is None:
+            return self._project_pause("Gönderilen mesaj bulunamadı")
+        if entry["state"] in ("failed", "cancelled"):
+            return self._project_pause(f"{entry['label']}: {entry['reason']}")
+        if entry["state"] != "answered":
+            return None
+        text, step = entry["answers"][-1], project["step"]
+        project["steps"].append({"step": step, "title": projects.name(project), "label": entry["label"],
+                                 "site": entry["site"], "text": text, "time": time.time()})
+        project["turn_id"] = None
+        self._changed()
+        if step == "plan":
+            project.update(plan=text, sections=projects.sections(text), step="code")
+        elif step == "code":
+            project["step"] = "review"
+        else:
+            choice = projects.decision(text)
+            if choice == "done":
+                project.update(state="done", reason="")
+                return self._event("info", "Proje tamamlandı")
+            project["step"] = "code"
+            if choice == "next":
+                project.update(section=project["section"] + 1, fixes=0)
+            elif project["fixes"] >= projects.MAX_FIXES:
+                # Two AIs can argue for ever, and every message costs the person.
+                number, project["fixes"] = project["fixes"], 1
+                return self._project_pause(f"{project['section']}. bölüm {number} düzeltmeden sonra hâlâ onaylanmadı")
+            else:
+                project["fixes"] += 1
+        return self._project_send()
 
     # -- settings --------------------------------------------------------
     def _public_settings(self):
@@ -542,6 +684,7 @@ class Hub:
             self.history.clear()
             self.turns.clear()
             self.talks.clear()
+            self.project = None
             for queue in self.queues.values():
                 queue.clear()
             self._changed()
@@ -560,6 +703,7 @@ class Hub:
                         entry.update(state="cancelled", reason="Durduruldu", updated=time.time())
                         count += 1
             self._event("info", f"Gönderim durduruldu ({count} bekleyen işlem iptal edildi)")
+            self._project_step()
             self._changed()
         return {"ok": True, "cancelled": count}
 
@@ -613,7 +757,7 @@ class Hub:
                       "pairing": list(self.pairing)}
             if since != self.rev and since != -1:
                 result.update(history=list(self.history), turns=list(self.turns.values()),
-                              events=list(self.events))
+                              project=self.project, events=list(self.events))
             return json.loads(json.dumps(result))
 
 
@@ -629,6 +773,7 @@ class Handler(BaseHTTPRequestHandler):
                       "/api/response": "response", "/api/delivery": "delivery",
                       "/api/agent/profile": "set_profile"}
     LOCAL_POST = {**EXTENSION_POST, "/api/broadcast": "broadcast", "/api/evaluate": "evaluate",
+                  "/api/project/start": "start_project", "/api/project/control": "control_project",
                   "/api/settings": "update_settings", "/api/history/clear": "clear_history",
                   "/api/cancel": "cancel", "/api/pair/decide": "decide_pairing",
                   "/api/ui/raise": "raise_window"}
