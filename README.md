@@ -1,4 +1,4 @@
-# AI HIVE 2.0.1
+# AI HIVE 2.0.2
 
 AI HIVE is a native Linux desktop app that brings your open ChatGPT, Claude, Gemini and Perplexity tabs together. Write a question once, send it to the AIs you choose, and read or compare the answers in one window. It uses the sessions you are already signed in to in Firefox: no API keys, and no passwords or cookies are read.
 

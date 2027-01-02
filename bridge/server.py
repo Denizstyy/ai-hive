@@ -215,7 +215,7 @@ class Hub:
                          activity="generating" if data.get("activity") == "generating" else "idle",
                          detail=clean_text(data.get("detail"), 200),
                          version=clean_text(data.get("version"), 20))
-            page = clean_text(data.get("page"), 600).replace("\n", " ")
+            page = clean_text(data.get("page"), 1200).replace("\n", " ")
             report = ("ready" if agent["ready"] else "not ready: " + agent["detail"].replace("\n", " "), page)
             if page and agent.get("report") != report:
                 agent["report"] = report

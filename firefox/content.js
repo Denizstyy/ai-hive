@@ -44,6 +44,7 @@
   }[site];
 
   const STABLE_MS = 3000;
+  const GUESS_STABLE_MS = 6000;     // a guessed answer may pause between steps
   const SEND_MS = 25000;
   const NO_ANSWER_MS = 180000;
   const ANSWER_MS = 870000;
@@ -53,6 +54,7 @@
   let fresh = true;       // this page was just loaded
   let job = null;         // a message from AI HIVE on its way into the page
   let active = null;      // a question whose answer is being followed
+  let guessPath = "";
   let busy = false;
   let lastReport = 0;
   let lastReported = "";
@@ -83,18 +85,19 @@
   const composer = () => first(PAGE.composer, element => !element.disabled) || guessComposer();
 
   const SEND_LABEL = /^(send|submit|gönder|mesaj[ıi]? gönder|ask|sor)\b/i;
-  function guessSendButton() {
+  const STOP_LABEL = /^(stop|durdur|yanıtı durdur|yanıtlamayı durdur|oluşturmayı durdur)\b/i;
+  function buttonNearComposer(pattern) {
     let area = composer();
     for (let level = 0; area && level < 6; level++) {
       area = area.parentElement;
-      for (const button of area?.querySelectorAll("button") || []) {
+      for (const button of area?.querySelectorAll("button, [role=button]") || []) {
         const label = button.getAttribute("aria-label") || button.title || button.innerText || "";
-        if (visible(button) && usable(button) && SEND_LABEL.test(label.trim())) return button;
+        if (visible(button) && usable(button) && pattern.test(label.trim())) return button;
       }
     }
     return null;
   }
-  const sendButton = () => first(PAGE.send, usable) || guessSendButton();
+  const sendButton = () => first(PAGE.send, usable) || buttonNearComposer(SEND_LABEL);
 
   const LOGIN_LABEL = /^(log in|login|sign in|oturum aç|oturum açın|giriş yap|giriş)$/i;
   const signedOut = () => [...document.querySelectorAll("a, button")]
@@ -102,18 +105,21 @@
 
   // Names and counts of page elements only, never their text: enough to repair
   // the table above from bridge.log after a site has changed.
+  const plain = value => value.replace(/[0-9a-f-]{8,}/gi, "*").slice(0, 40);      // no conversation ids
+  const name = element => [element.tagName.toLowerCase(), element.id && "#" + plain(element.id),
+    ...Object.keys(element.dataset).slice(0, 4).map(key => `[data-${key}]`),
+    element.dataset.testid && `[testid=${plain(element.dataset.testid)}]`,
+    element.getAttribute("role") && `[role=${element.getAttribute("role")}]`,
+    ...[...element.classList].slice(0, 2).map(value => "." + plain(value)),
+    visible(element) ? "" : "(gizli)"].filter(Boolean).join("");
   function describePage() {
-    const name = element => [element.tagName.toLowerCase(), element.id && "#" + element.id,
-      element.dataset.testid && `[testid=${element.dataset.testid}]`,
-      element.getAttribute("role") && `[role=${element.getAttribute("role")}]`,
-      ...[...element.classList].slice(0, 3).map(value => "." + value),
-      visible(element) ? "" : "(gizli)"].filter(Boolean).join("");
     return [`kutu: ${editables().slice(0, 5).map(name).join(" ") || "yok"}`,
       `bilinen kutu: ${first(PAGE.composer) ? "var" : "yok"}`, `gönder: ${sendButton() ? "var" : "yok"}`,
-      `soru: ${users().length}`, `yanıt: ${answers().length}`, `giriş düğmesi: ${signedOut() ? "var" : "yok"}`
+      `soru: ${users().length}`, `yanıt: ${answers().length}`, `giriş düğmesi: ${signedOut() ? "var" : "yok"}`,
+      `tahmin: ${guessPath || "yok"}`
     ].join(", ");
   }
-  const generating = () => first(PAGE.stop) !== null;
+  const generating = () => first(PAGE.stop) !== null || buttonNearComposer(STOP_LABEL) !== null;
   const isField = element => "value" in element && element.tagName === "TEXTAREA";
   const draft = element => (isField(element) ? element.value : element.innerText) || "";
   // Editors and message bubbles differ in whitespace and in Markdown marks.
@@ -209,7 +215,7 @@
     const shown = users();
     return {
       turnId, source, text, eventId: crypto.randomUUID(), startedAt: Date.now(),
-      baseUsers: shown.length, baseLastUser: textOf(shown.at(-1)), baseAnswers: answers().length,
+      baseQuestions: findQuestions(text).length, baseUsers: shown.length, baseLastUser: textOf(shown.at(-1)), baseAnswers: answers().length,
       answer: "", changedAt: Date.now(), answering: false, posted: source !== "web"
     };
   }
@@ -261,10 +267,96 @@
   }
 
   // -- following the answer --------------------------------------------------
+  const QUESTION_LABEL = /^(yousaid|you|sen|siz|şunudediniz|şunudedin|söylediğiniz)/iu;
+  const ANSWER_LABEL = /^(chatgpt|gemini|claude|perplexity)( said| says| dedi( ki)?| şunu söyledi| yanıtı)?\s*:?$/i;
+  const NOISE = /can make mistakes|hata yapabilir|yanlış bilgi verebilir/i;
+  const WAITING = /^(thinking|düşünüyor|düşünülüyor|searching|aranıyor|analyzing|just a sec)[^\n]{0,20}$/i;
+
+  function inColumn(element, box) {
+    const area = element.getBoundingClientRect();
+    const column = box.getBoundingClientRect();
+    return area.right > column.left && area.left < column.right;
+  }
+
+  // Without a known selector, the question is the element that holds exactly
+  // the sent text, in the same column as the chat box (so not a side menu).
+  function findQuestions(text) {
+    const box = composer();
+    const sent = letters(text);
+    if (!box || !sent) return [];
+    const start = letters(text.trim().split("\n")[0]).slice(0, 20);
+    const matches = element => {
+      const own = letters(element.textContent);
+      const bare = own === sent ? own : own.replace(QUESTION_LABEL, "");
+      return bare === sent || (sent.length > 60 && bare.startsWith(sent.slice(0, 60)) && own.length < sent.length + 40);
+    };
+    const found = new Set();
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      if (!letters(walker.currentNode.data).includes(start)) continue;
+      let element = walker.currentNode.parentElement;
+      if (!element || box.contains(element) || element.closest("script, style, nav, aside, a, [role=navigation]")) continue;
+      while (!matches(element) && element.parentElement && letters(element.textContent).length <= sent.length + 40) {
+        element = element.parentElement;
+      }
+      if (matches(element) && !element.contains(box) && visible(element) && inColumn(element, box)) found.add(element);
+    }
+    return outermost([...found]);
+  }
+
+  function readable(node) {
+    const buttons = new Set([...node.querySelectorAll("button, [role=button]")]
+      .flatMap(button => (button.innerText || "").split("\n").map(line => line.trim())).filter(Boolean));
+    return (node.innerText || "").split("\n").filter(line => {
+      const value = line.trim();
+      return !buttons.has(value) && !ANSWER_LABEL.test(value) && !NOISE.test(value);
+    }).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  function trail(element, next) {
+    const names = [];
+    for (let depth = 0; element && depth < 5; depth++, element = next(element)) names.push(name(element));
+    return names.join(" > ");
+  }
+
+  // The answer is what follows the question, up to the chat box.
+  function guessAnswer() {
+    const question = findQuestions(active.text)[active.baseQuestions];
+    const box = composer();
+    if (!question) {
+      guessPath = "soru bulunamadı | kutu " + trail(box, element => element.parentElement);
+      return null;
+    }
+    const parts = [];
+    for (let node = question; node && node !== document.body; node = node.parentElement) {
+      for (let next = node.nextElementSibling; next; next = next.nextElementSibling) {
+        if (next.contains(box) || next.matches("script, style, nav, aside, button, [role=button]")) {
+          if (next.contains(box)) break;
+          continue;
+        }
+        const text = visible(next) && inColumn(next, box) ? readable(next) : "";
+        if (text) parts.push([next, text]);
+      }
+      if (node.parentElement?.contains(box)) break;
+    }
+    const largest = element => [...element.children].sort((a, b) => b.textContent.length - a.textContent.length)[0];
+    guessPath = "soru " + trail(question, element => element.parentElement) +
+      (parts[0] ? " | yanıt " + trail(parts[0][0], largest) : " | yanıt yok");
+    const text = parts.map(part => part[1]).join("\n\n");
+    return WAITING.test(text) ? "" : text;
+  }
+
   function currentAnswer() {
+    const known = knownAnswer();
+    active.guessed = !known;
+    if (known) return known;
+    return guessAnswer() ?? known;
+  }
+
+  function knownAnswer() {
     const shown = users();
     const replies = answers();
-    if (!shown.length) return textsOf(replies.slice(active.baseAnswers));
+    if (!shown.length) return textsOf(replies.slice(active.baseAnswers)) || null;
     const question = shown.at(-1);
     const isNew = shown.length > active.baseUsers || textOf(question) !== active.baseLastUser;
     const sent = letters(active.text).slice(0, 40);
@@ -296,7 +388,7 @@
       deliver(active.turnId, "answering");
     }
     const working = generating();
-    if (active.answer && !working && now - active.changedAt >= STABLE_MS) {
+    if (active.answer && !working && now - active.changedAt >= (active.guessed ? GUESS_STABLE_MS : STABLE_MS)) {
       await request("/api/response", {
         id, site, role: "assistant", text: active.answer, turn_id: active.turnId, event_id: active.eventId
       });

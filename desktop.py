@@ -237,6 +237,10 @@ class HiveApp:
             self.history, self.turns, self.events = data["history"], data["turns"], data["events"]
         self.rev, self.pid, self.agents = data["rev"], data["pid"], data["agents"]
         self._set_bridge("Bridge çalışıyor", GREEN)
+        if version_key(data["version"]) > version_key(VERSION) and self.banner_key != "restart":
+            # Installed from a terminal while this older window stayed open.
+            self.notify(f"AI HIVE {data['version']} kuruldu, ama bu pencere hâlâ {VERSION}.", AMBER,
+                        [("Yeniden başlat", self.restart)], key="restart")
         if self.banner_key == "bridge":
             self.hide_banner()
         if self.raise_seq is not None and data["raise_seq"] > self.raise_seq:
@@ -974,8 +978,7 @@ class HiveApp:
 
         def done(result):
             if result["updated"]:
-                self.restart_after_close = True
-                self.close()
+                self.restart()
             else:
                 self.notify(f"AI HIVE zaten güncel ({result['current']}).", GREEN)
         self.background(self._updater, done, lambda error: self.notify(
@@ -986,6 +989,10 @@ class HiveApp:
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
+
+    def restart(self):
+        self.restart_after_close = True
+        self.close()
 
     def close(self):
         if self.closing:
