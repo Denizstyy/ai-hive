@@ -222,7 +222,9 @@ class Hub:
                 agent["report"] = report
                 log.info("%s %s (%s)", site, *report)
             self.queues.setdefault(aid, deque())
-        return {"id": aid}
+            waiting = [turn["id"] for turn in self.turns.values()
+                       if turn["recipients"].get(aid, {}).get("state") in OPEN_STATES]
+        return {"id": aid, "open": waiting}
 
     def unregister(self, data):
         with self.lock:

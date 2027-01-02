@@ -158,6 +158,14 @@ class SendingTests(BridgeCase):
         self.assertEqual(self.post("/api/cancel", {})["cancelled"], 1)
         self.assertEqual((self.poll("a"), self.state(turn, "a")), ([], "cancelled"))
 
+    def test_connector_learns_which_turns_are_still_open(self):
+        self.register("a", "Claude")
+        turn = self.post("/api/broadcast", {"text": "x"})["turn_id"]
+        self.poll("a")
+        self.assertEqual(self.register("a", "Claude")["open"], [turn])
+        self.post("/api/cancel", {})
+        self.assertEqual(self.register("a", "Claude")["open"], [])
+
     def test_modes_without_explicit_targets(self):
         self.register("a", "ChatGPT")
         self.register("b", "Claude")
