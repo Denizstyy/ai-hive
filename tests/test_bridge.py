@@ -186,6 +186,12 @@ class SendingTests(BridgeCase):
         self.assertEqual(self.poll("a"), [])
         self.assertEqual(self.poll("b")[0]["text"], "İncele")
 
+    def test_every_site_can_be_mentioned(self):
+        for number, (mention, site) in enumerate(server.MENTIONS.items()):
+            self.register(str(number), site)
+            self.post("/api/broadcast", {"text": f"@{mention} selam"})
+            self.assertEqual(self.poll(str(number))[0]["text"], "selam")
+
     def test_email_address_is_not_a_mention(self):
         self.register("a", "ChatGPT")
         self.post("/api/broadcast", {"text": "ali@claude.ai adresine yaz"})
@@ -315,8 +321,7 @@ class SharingTests(BridgeCase):
         self.assertEqual(len(self.status()["history"]), 1)
 
 
-class ProjectTests(BridgeCase):
-    """One AI plans and reviews, another writes the code."""
+class ProjectCase(BridgeCase):
     PLAN = "BÖLÜM 1: Arayüz\nBölüm 2 - Kayıt\n\nBÖLÜM 1: tekrar\nGörev: pencereyi yap"
 
     def setUp(self):
@@ -340,6 +345,10 @@ class ProjectTests(BridgeCase):
     @property
     def project(self):
         return self.status()["project"]
+
+
+class ProjectTests(ProjectCase):
+    """One AI plans and reviews, another writes the code."""
 
     def test_idea_and_code_travel_back_and_forth_until_done(self):
         self.start()
@@ -403,7 +412,7 @@ class ProjectTests(BridgeCase):
         self.register("b2", "Claude")
         self.control("continue")
         text = self.answer("b2", "kod")
-        self.assertIn("PLAN:", text)
+        self.assertIn("Görev: pencereyi yap", text)
         self.assertIn("Not defteri", text)
 
     def test_stop_drops_the_waiting_message(self):
@@ -413,10 +422,77 @@ class ProjectTests(BridgeCase):
         self.control("continue", 400)
 
     def test_bad_starts_are_refused(self):
-        for bad in ({"goal": " "}, {"coder": "a"}, {"coder": "yok"}, {"limit": "x"}):
+        for bad in ({"goal": " "}, {"coder": "a"}, {"coder": "yok"}, {"limit": "x"}, {"coder": []}, {"designer": 3}):
             self.post("/api/project/start", {"goal": "x", "planner": "a", "coder": "b", **bad}, 400)
         self.start()
         self.post("/api/project/start", {"goal": "x", "planner": "a", "coder": "b"}, 400)
+
+
+class TeamTests(ProjectCase):
+    """Several idea AIs, designers and coders in one project."""
+
+    def setUp(self):
+        super().setUp()
+        for aid, site in (("a2", "Gemini"), ("d", "Mistral"), ("b2", "Claude")):
+            self.register(aid, site)
+
+    def start_team(self):
+        self.start(planner=["a", "a2"], designer=["d"], coder=["b", "b2"])
+
+    def to_code(self):
+        self.start_team()
+        self.assertIn("fikirlerini", self.answer("a2", "fikir-x"))
+        self.assertIn("fikir-x", self.answer("a", self.PLAN))
+        self.assertIn("Görev: pencereyi yap", self.answer("d", "renk #123456"))
+
+    def test_every_role_takes_part(self):
+        self.to_code()
+        self.assertIn("Kod: Claude, Claude 2", self.hub.project["people"] and server.projects._team(self.hub.project))
+        text = self.answer("b", "kod-b")
+        self.assertIn("#123456", text)
+        self.assertEqual(self.poll("a") + self.poll("a2"), [], "the review waits for every coder")
+        self.assertIn('"GÖREV Claude 2"', self.answer("b2", "kod-b2"))
+        notes = self.answer("a2", "görüş-x")
+        self.assertTrue("kod-b2" in notes and "kod-b\n" in notes)
+        review = self.answer("a", "KARAR: DÜZELT\nhata var")
+        self.assertTrue("görüş-x" in review and "kod-b2" in review)
+        # A correction goes straight to the coders, who also see each other's code.
+        self.assertEqual(self.poll("d"), [])
+        text = self.answer("b", "kod-b v2")
+        self.assertTrue("hata var" in text and "kod-b2" in text)
+        self.answer("b2", "DEĞİŞİKLİK YOK")
+        self.assertEqual(self.poll("a2"), [])
+        review = self.answer("a", "KARAR: SONRAKİ\nkayıt")
+        self.assertEqual(review.count("kod-b v2"), 1)
+        self.assertNotIn("görüş-x", review)
+        self.assertIn("kayıt", self.answer("d", "tasarım-2"))
+        self.assertEqual(self.project["section"], 2)
+
+    def test_a_silent_member_can_be_skipped_or_asked_again(self):
+        self.to_code()
+        self.answer("b", "kod-b")
+        turn = self.poll("b2")[0]["turn_id"]
+        self.post("/api/delivery", {"id": "b2", "turn_id": turn, "state": "failed", "reason": "sınır"})
+        self.assertEqual((self.project["state"], self.project["skippable"]), ("paused", True))
+        self.control("continue")
+        self.assertEqual(self.poll("b"), [], "an AI that has answered is not asked again")
+        turn = self.poll("b2")[0]["turn_id"]
+        self.post("/api/delivery", {"id": "b2", "turn_id": turn, "state": "failed", "reason": "sınır"})
+        self.control("skip")
+        self.assertIn("kod-b", self.answer("a2", "görüş"))
+
+    def test_the_only_answer_of_a_step_cannot_be_skipped(self):
+        self.start()
+        self.control("pause")
+        self.control("skip", 400)
+
+    def test_a_project_of_version_2_2_is_kept(self):
+        old = {"planner": {"id": "a", "site": "ChatGPT", "label": "ChatGPT"},
+               "coder": {"id": "b", "site": "Claude", "label": "Claude"}, "step": "review", "turn_id": None,
+               "steps": [{"step": "plan", "text": "P"}, {"step": "code", "text": "K", "label": "Claude"}]}
+        new = server.projects.upgrade(old)
+        self.assertEqual((new["roles"]["coder"], new["waiting"], new["batch"]["task"]), ([1], {"0": None}, "P"))
+        self.assertIsNone(server.projects.upgrade({"planner": 1}))
 
 
 class InputTests(BridgeCase):

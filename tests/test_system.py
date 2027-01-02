@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import updater  # noqa: E402
+from hive.sites import SITES  # noqa: E402
 
 VERSION = (ROOT / "VERSION").read_text().strip()
 
@@ -232,6 +233,12 @@ class ConsistencyTests(unittest.TestCase):
         manifest = json.loads((ROOT / "firefox/manifest.json").read_text())
         names = manifest["background"]["scripts"] + manifest["content_scripts"][0]["js"]
         self.assertTrue(all((ROOT / "firefox" / name).is_file() for name in names))
+        pages = " ".join(manifest["content_scripts"][0]["matches"])
+        connector = (ROOT / "firefox/content.js").read_text()
+        for site, (address, _, _) in SITES.items():
+            host = address.split("/")[2]
+            self.assertIn(f"https://{host}/*", pages)
+            self.assertIn(f'"{host.removeprefix("www.")}": "{site}"', connector)
         # Firefox ignores host permissions that name a port.
         self.assertIn("http://127.0.0.1/*", manifest["permissions"])
 
@@ -245,6 +252,33 @@ class WindowTests(SystemCase):
     def test_self_test_passes(self):
         result = self.run_command("bash", ROOT / "run.sh", "--test")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_project_page_follows_the_team(self):
+        script = """
+import sys
+sys.path[:0] = [sys.argv[1], sys.argv[1] + "/bridge"]
+import desktop, server
+hub, root = server.Hub(), desktop.create_root()
+app = desktop.HiveApp(root, manage_bridge=False)
+app.bridge_busy = True      # no bridge is running: keep what the test shows
+def show():
+    app._received(hub.status())
+    root.update()
+for aid, site in zip("abcd", ("ChatGPT", "Claude", "Kimi", "Grok")):
+    hub.register({"id": aid, "site": site})
+app.show_page("project"); show()
+assert app.team == {"planner": ["a"], "designer": [], "coder": ["b"]}, app.team
+app.assign("designer", "c"); app.assign("coder", "d")
+hub.start_project({"goal": "x", **app.team}); show()
+assert app.project_run.winfo_manager() and not app.project_setup.winfo_manager()
+turn = hub.poll("a")["messages"][0]["turn_id"]
+hub.response({"id": "a", "site": "ChatGPT", "text": "BÖLÜM 1: Bir", "turn_id": turn}); show()
+assert "Kimi" in app.project_info["text"] and "1. Bir" in str([w["text"] for w in app.section_bar.winfo_children() if w.winfo_class() == "Label"])
+hub.control_project({"action": "stop"}); show(); app.new_project()
+assert app.project_setup.winfo_manager()
+"""
+        result = self.run_command(sys.executable, "-c", script, str(ROOT))
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_open_second_start_and_close(self):
         app = subprocess.Popen(["bash", str(ROOT / "run.sh")], env=self.env)

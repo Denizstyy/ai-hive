@@ -1,12 +1,19 @@
 (() => {
   "use strict";
 
-  const host = location.hostname;
-  const site = host.endsWith("claude.ai") ? "Claude"
-    : host === "gemini.google.com" ? "Gemini"
-    : host.endsWith("perplexity.ai") ? "Perplexity" : "ChatGPT";
+  const HOSTS = {
+    "chatgpt.com": "ChatGPT", "chat.openai.com": "ChatGPT", "claude.ai": "Claude", "gemini.google.com": "Gemini",
+    "perplexity.ai": "Perplexity", "chat.deepseek.com": "DeepSeek", "grok.com": "Grok",
+    "copilot.microsoft.com": "Copilot", "chat.mistral.ai": "Mistral", "chat.qwen.ai": "Qwen", "kimi.com": "Kimi",
+    "chat.z.ai": "Z.ai", "meta.ai": "Meta AI"
+  };
+  const site = HOSTS[location.hostname.replace(/^www\./, "")];
+  if (!site) return;
 
   // Everything that depends on a provider's page structure is in this table.
+  // Sites that are not in it are read by shape: the lowest large text box, the
+  // labelled button beside it (else Enter), and the text after the question.
+  const UNKNOWN = { composer: [], send: [], stop: [], user: "ai-hive-none", assistant: "ai-hive-none" };
   const PAGE = {
     ChatGPT: {
       composer: ['#prompt-textarea[contenteditable="true"]', "textarea#prompt-textarea",
@@ -43,10 +50,10 @@
       user: '[data-testid="user-query"], [data-testid="query"], h1[class*="query"], div[class*="group/query"]',
       assistant: '[id^="markdown-content-"], [data-testid="answer"]'
     }
-  }[site];
+  }[site] || UNKNOWN;
 
   const STABLE_MS = 3000;
-  const GUESS_STABLE_MS = 6000;     // without a stop button a pause may not be the end
+  const GUESS_STABLE_MS = PAGE === UNKNOWN ? 10000 : 6000;     // without a stop button a pause may not be the end
   const SEND_MS = 25000;
   const RECOGNISE_MS = 20000;       // then a known page is read like an unknown one
   const NO_ANSWER_MS = 180000;
@@ -278,7 +285,7 @@
 
   // -- following the answer --------------------------------------------------
   const QUESTION_LABEL = /^(yousaid|you|sen|siz|şunudediniz|şunudedin|söylediğiniz)/iu;
-  const ANSWER_LABEL = /^(chatgpt|gemini|claude|perplexity)( said| says| dedi( ki)?| şunu söyledi| yanıtı)?\s*:?$/i;
+  const ANSWER_LABEL = /^(chatgpt|gemini|claude|perplexity|deepseek|grok|copilot|mistral|le chat|vibe|qwen[\w.-]*|kimi|z\.ai|glm[\w.-]*|meta ai)( said| says| dedi( ki)?| şunu söyledi| yanıtı)?\s*:?$/i;
   const NOISE = /can make mistakes|hata yapabilir|yanlış bilgi verebilir/i;
   const WAITING = /^(thinking|düşünüyor|düşünülüyor|searching|aranıyor|analyzing|just a sec)[^\n]{0,20}$/i;
 

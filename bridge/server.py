@@ -21,13 +21,13 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from hive import extension, project as projects  # noqa: E402
+from hive.sites import MENTIONS  # noqa: E402
 from hive.paths import HOST, PORT, ROOT, VERSION, pid_file, state_dir, write_private  # noqa: E402
 
 log = logging.getLogger("ai-hive.bridge")
 
-SITES = ("ChatGPT", "Claude", "Gemini", "Perplexity")
 MODES = ("broadcast", "selected", "round_robin", "manual")
-MENTION = re.compile(r"(?<![\w.])@(chatgpt|claude|gemini|perplexity)\b(?!\.\w)", re.I)
+MENTION = re.compile(r"(?<![\w.])@(" + "|".join(MENTIONS) + r")\b(?!\.\w)", re.I)
 MAX_BODY = 400_000
 MAX_TEXT = 60_000
 SHARED_TEXT = 12_000        # of the other answers in one message
@@ -40,9 +40,9 @@ QUEUE_TIMEOUT = 60          # the tab went away before it took the message
 DELIVERY_TIMEOUT = 90       # the tab took the message but never confirmed sending
 ANSWER_TIMEOUT = 900
 OPEN_STATES = ("queued", "delivering", "submitted", "answering")
-PROJECT_MESSAGES = (4, 200)  # smallest and largest message allowance
-PROJECT_KEYS = {"id", "goal", "planner", "coder", "limit", "allowed", "sent", "state", "reason", "step",
-                "section", "fixes", "sections", "plan", "steps", "turn_id"}
+PROJECT_MESSAGES = (4, 400)  # smallest and largest message allowance
+PROJECT_KEYS = {"id", "goal", "people", "roles", "limit", "allowed", "sent", "state", "reason", "step",
+                "section", "fixes", "sections", "plan", "batch", "steps", "waiting"}
 DEFAULT_SETTINGS = {
     "enabled": True, "share_answers": True, "share_rounds": 1, "auto_send": False,
     "mode": "broadcast", "selected": [], "agent_profiles": {}, "save_history": True,
@@ -127,7 +127,7 @@ class Hub:
                 if entry.get("state") in OPEN_STATES:
                     entry.update(state="failed", reason="Bridge yeniden başlatıldı")
             self.turns[turn["id"]] = turn
-        project = saved.get("project")
+        project = projects.upgrade(saved.get("project"))
         if isinstance(project, dict) and PROJECT_KEYS <= set(project):
             self.project = project
             if project["state"] == "running":
@@ -333,10 +333,10 @@ class Hub:
             raise BadRequest("empty")
         with self.lock:
             live = [aid for aid in self.agents if self._usable(aid)]
-            mentions = {name.lower() for name in MENTION.findall(text)}
+            mentions = {MENTIONS[name.lower()] for name in MENTION.findall(text)}
             targets = data.get("targets")
             if mentions:
-                recipients = [aid for aid in live if self.agents[aid]["site"].lower() in mentions]
+                recipients = [aid for aid in live if self.agents[aid]["site"] in mentions]
                 text = MENTION.sub("", text).strip()
                 if not text:
                     raise BadRequest("empty")
@@ -499,31 +499,50 @@ class Hub:
             self._enqueue(turn, aid, "\n\n".join(parts), "HIVE CORE", "user")
         return True
 
-    # -- project mode: one AI plans and reviews, another writes the code ----
+    # -- project mode: a team of AIs plans, designs, writes and reviews --------
     def start_project(self, data):
         goal = clean_text(data.get("goal"), 20_000)
         if not goal:
             raise BadRequest("Önce projeyi anlat")
         try:
-            limit = max(PROJECT_MESSAGES[0], min(PROJECT_MESSAGES[1], int(data.get("limit", 30))))
+            limit = max(PROJECT_MESSAGES[0], min(PROJECT_MESSAGES[1], int(data.get("limit", 40))))
         except (TypeError, ValueError, OverflowError):
             raise BadRequest("Mesaj sınırı bir sayı olmalı") from None
         with self.lock:
             if self.project and self.project["state"] in ("running", "paused"):
                 raise BadRequest("Önce açık projeyi bitir")
-            people = {}
-            for role in ("planner", "coder"):
-                aid = clean_text(data.get(role), 100)
-                if aid not in self.agents or not self._usable(aid):
-                    raise BadRequest("Seçilen AI bağlı değil")
-                people[role] = {"id": aid, "site": self.agents[aid]["site"], "label": self._label(aid)}
-            if people["planner"]["id"] == people["coder"]["id"]:
-                raise BadRequest("Fikir ve kod için iki ayrı AI seç")
-            self.project = {"id": new_id(), "goal": goal, **people, "limit": limit, "allowed": limit, "sent": 0,
-                            "state": "running", "reason": "", "step": "plan", "section": 1, "fixes": 0,
-                            "sections": [], "plan": "", "steps": [], "turn_id": None, "time": time.time()}
+            ids, roles = [], {}
+            for role in projects.ROLES:
+                chosen = data.get(role) or []
+                chosen = [chosen] if isinstance(chosen, str) else chosen
+                if not isinstance(chosen, list):
+                    raise BadRequest("invalid role")
+                roles[role] = []
+                for aid in dict.fromkeys(clean_text(x, 100) for x in chosen):
+                    if aid not in self.agents or not self._usable(aid):
+                        raise BadRequest("Seçilen AI'lardan biri bağlı değil")
+                    if aid not in ids:
+                        ids.append(aid)
+                    roles[role].append(ids.index(aid))
+            if not roles["planner"] or not roles["coder"]:
+                raise BadRequest("En az bir fikir ve bir kod AI'ı seç")
+            if len(ids) < 2:
+                raise BadRequest("Projede en az iki ayrı AI olmalı")
+            people, labels = [], []
+            for aid in ids:
+                label = base = self._label(aid)
+                number = 1
+                while label in labels:      # two tabs of one provider
+                    number += 1
+                    label = f"{base} {number}"
+                labels.append(label)
+                people.append({"id": aid, "site": self.agents[aid]["site"], "label": label, "met": False})
+            self.project = {"id": new_id(), "goal": goal, "people": people, "roles": roles, "limit": limit,
+                            "allowed": limit, "sent": 0, "state": "running", "reason": "", "step": "", "section": 1,
+                            "fixes": 0, "sections": [], "plan": "", "batch": {}, "steps": [], "waiting": {},
+                            "time": time.time()}
             self._event("info", "Proje başladı")
-            self._project_send()
+            self._project_begin("ideas" if len(roles["planner"]) > 1 else "plan")
             return {"ok": True}
 
     def control_project(self, data):
@@ -538,12 +557,14 @@ class Hub:
             elif action == "continue":
                 if project["state"] == "paused":
                     self._project_continue()
+            elif action == "skip":
+                if project["state"] != "paused" or not self._project_skippable():
+                    raise BadRequest("Bu adım atlanamaz")
+                self._project_drop("Atlandı")
+                project.update(state="running", reason="", waiting={})
+                self._project_step()
             elif action == "stop":
-                turn = self.turns.get(project["turn_id"])
-                for aid, entry in (turn["recipients"].items() if turn else ()):
-                    self.queues[aid] = deque(x for x in self.queues.get(aid, ()) if x["turn_id"] != turn["id"])
-                    if entry["state"] in OPEN_STATES:
-                        self._set_state(turn, aid, "cancelled", "Proje bitirildi")
+                self._project_drop("Proje bitirildi")
                 project.update(state="stopped", reason="Sen bitirdin")
                 self._event("info", "Proje bitirildi")
             else:
@@ -551,82 +572,139 @@ class Hub:
             self._changed()
         return {"ok": True}
 
+    def _project_drop(self, reason):
+        """Take back the messages of this step that have no answer yet."""
+        project = self.project
+        for index, turn_id in project["waiting"].items():
+            turn, aid = self.turns.get(turn_id), project["people"][int(index)]["id"]
+            if turn and turn["recipients"].get(aid, {}).get("state") in OPEN_STATES:
+                self.queues[aid] = deque(x for x in self.queues.get(aid, ()) if x["turn_id"] != turn_id)
+                self._set_state(turn, aid, "cancelled", reason)
+
+    def _project_skippable(self):
+        """Can the project go on without the AIs that have not answered?"""
+        project = self.project
+        return bool(project["waiting"]) and (
+            project["step"] in projects.OPTIONAL
+            or (project["step"] == "code" and not project["batch"].get("stale", True)))
+
     def _project_pause(self, reason):
         self.project.update(state="paused", reason=reason)
         self._event("info", "Proje duraklatıldı: " + reason)
         self._changed()
 
-    def _project_entry(self):
-        turn = self.turns.get(self.project["turn_id"])
-        return next(iter(turn["recipients"].values()), None) if turn else None
+    def _project_entry(self, index):
+        turn = self.turns.get(self.project["waiting"][index])
+        return turn["recipients"].get(self.project["people"][int(index)]["id"]) if turn else None
+
+    def _project_begin(self, step):
+        project = self.project
+        project["step"] = step
+        project["waiting"] = {str(index): None for index in projects.workers(project, step)}
+        if step == "code":
+            # The coders' previous code stays readable until the first new code is there.
+            project["batch"]["stale"] = True
+        else:
+            project["batch"][step] = []
+        self._project_send()
 
     def _project_continue(self):
-        project, entry = self.project, self._project_entry()
+        project = self.project
         project.update(state="running", reason="")
-        if project["sent"] >= project["allowed"]:
-            project["allowed"] = project["sent"] + project["limit"]
-        if entry and (entry["answers"] or entry["state"] in OPEN_STATES):
-            self._project_step()
-        else:
+        again = []
+        for index in project["waiting"]:
+            entry = self._project_entry(index)
+            if not entry or not (entry["answers"] or entry["state"] in OPEN_STATES):
+                again.append(index)
+        if project["sent"] + len(again) > project["allowed"]:
+            project["allowed"] = project["sent"] + max(project["limit"], len(again))
+        for index in again:
+            project["waiting"][index] = None
+        if again:
             self._project_send()
+        if project["state"] == "running":
+            self._project_step()
 
     def _project_send(self):
-        """Give the current step to the AI that it belongs to."""
-        project = self.project
-        if project["sent"] >= project["allowed"]:
+        """Give the current step to every AI that has not received it yet."""
+        project, people = self.project, self.project["people"]
+        todo = [index for index, turn_id in project["waiting"].items() if turn_id is None]
+        if project["sent"] + len(todo) > project["allowed"]:
             return self._project_pause(f"Mesaj sınırına ulaşıldı ({project['sent']} mesaj)")
-        role, other = ("coder", "planner") if project["step"] == "code" else ("planner", "coder")
-        person, recap = project[role], False
-        if person["id"] not in self.agents or self._age(person["id"]) >= DISCONNECTED_SECONDS:
+        missing = []
+        for index in todo:
+            person = people[int(index)]
+            if person["id"] in self.agents and self._age(person["id"]) < DISCONNECTED_SECONDS:
+                continue
             # The tab was closed. Another tab of the same provider can take over.
+            taken = {other["id"] for other in people}
             aid = next((a for a in self.agents if self.agents[a]["site"] == person["site"]
-                        and a != project[other]["id"] and self._usable(a)), None)
+                        and a not in taken and self._usable(a)), None)
             if aid is None:
-                project["turn_id"] = None
-                return self._project_pause(f"{person['label']} sekmesi bağlı değil")
-            person["id"], recap = aid, bool(project["steps"])
-        text = projects.message(project, recap)
+                missing.append(person["label"])
+            else:
+                person.update(id=aid, met=False)
+        if missing:
+            return self._project_pause(f"{', '.join(missing)} sekmesi bağlı değil")
         turn = self._new_turn("Proje · " + projects.name(project), "project")
-        project.update(turn_id=turn["id"], sent=project["sent"] + 1)
-        self._enqueue(turn, person["id"], text, "HIVE CORE", "user")
+        for index in todo:
+            person = people[int(index)]
+            self._enqueue(turn, person["id"], projects.message(project, int(index)), "HIVE CORE", "user")
+            person["met"] = True
+            project["sent"] += 1
+            project["waiting"][index] = turn["id"]
         return None
 
     def _project_step(self):
-        """Pass a finished answer on to the other AI, or pause when it did not come."""
+        """Collect finished answers; when everybody is done, start the next step."""
         project = self.project
         if not project or project["state"] != "running":
-            return
-        entry = self._project_entry()
-        if entry is None:
-            return self._project_pause("Gönderilen mesaj bulunamadı")
-        if entry["state"] in ("failed", "cancelled"):
-            return self._project_pause(f"{entry['label']}: {entry['reason']}")
-        if entry["state"] != "answered":
             return None
-        text, step = entry["answers"][-1], project["step"]
-        project["steps"].append({"step": step, "title": projects.name(project), "label": entry["label"],
-                                 "site": entry["site"], "text": text, "time": time.time()})
-        project["turn_id"] = None
-        self._changed()
-        if step == "plan":
-            project.update(plan=text, sections=projects.sections(text), step="code")
-        elif step == "code":
-            project["step"] = "review"
-        else:
-            choice = projects.decision(text)
-            if choice == "done":
-                project.update(state="done", reason="")
-                return self._event("info", "Proje tamamlandı")
-            project["step"] = "code"
-            if choice == "next":
-                project.update(section=project["section"] + 1, fixes=0)
-            elif project["fixes"] >= projects.MAX_FIXES:
-                # Two AIs can argue for ever, and every message costs the person.
-                number, project["fixes"] = project["fixes"], 1
-                return self._project_pause(f"{project['section']}. bölüm {number} düzeltmeden sonra hâlâ onaylanmadı")
+        batch, step = project["batch"], project["step"]
+        problems, still_open = [], False
+        for index in list(project["waiting"]):
+            person, entry = project["people"][int(index)], self._project_entry(index)
+            if entry is None:
+                problems.append(f"{person['label']}: gönderilen mesaj bulunamadı")
+            elif entry["state"] in ("failed", "cancelled"):
+                problems.append(f"{person['label']}: {entry['reason']}")
+            elif entry["state"] != "answered":
+                still_open = True
             else:
-                project["fixes"] += 1
-        return self._project_send()
+                del project["waiting"][index]
+                item = {"step": step, "title": projects.name(project), "label": person["label"],
+                        "site": person["site"], "text": entry["answers"][-1], "time": time.time()}
+                project["steps"].append(item)
+                if step == "code" and batch.get("stale"):
+                    batch.update(code=[], stale=False)
+                batch.setdefault(step, []).append({"label": item["label"], "text": item["text"]})
+                self._changed()
+        if still_open:
+            return None
+        if problems:
+            return self._project_pause("; ".join(problems))
+        if step not in ("plan", "review"):
+            return self._project_begin(projects.following(project, step))
+        text = batch[step][-1]["text"]
+        batch["task"] = text
+        if step == "plan":
+            project.update(plan=text, sections=projects.sections(text))
+            return self._project_begin(projects.following(project, "plan"))
+        choice = projects.decision(text)
+        if choice == "done":
+            project.update(state="done", reason="")
+            return self._event("info", "Proje tamamlandı")
+        if choice == "next":
+            project.update(section=project["section"] + 1, fixes=0)
+            return self._project_begin(projects.following(project, "plan"))
+        if project["fixes"] >= projects.MAX_FIXES:
+            # AIs can argue for ever, and every message costs the person.
+            number, project["fixes"] = project["fixes"], 1
+            batch["stale"] = True
+            project.update(step="code", waiting={str(i): None for i in projects.workers(project, "code")})
+            return self._project_pause(f"{project['section']}. bölüm {number} düzeltmeden sonra hâlâ onaylanmadı")
+        project["fixes"] += 1
+        return self._project_begin("code")
 
     # -- settings --------------------------------------------------------
     def _public_settings(self):
@@ -759,7 +837,9 @@ class Hub:
                       "pairing": list(self.pairing)}
             if since != self.rev and since != -1:
                 result.update(history=list(self.history), turns=list(self.turns.values()),
-                              project=self.project, events=list(self.events))
+                              project=self.project and {
+                                  **{key: value for key, value in self.project.items() if key != "batch"},
+                                  "skippable": self._project_skippable()}, events=list(self.events))
             return json.loads(json.dumps(result))
 
 

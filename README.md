@@ -1,6 +1,6 @@
-# AI HIVE 2.2.1
+# AI HIVE 2.3.0
 
-AI HIVE is a native Linux desktop app that brings your open ChatGPT, Claude, Gemini and Perplexity tabs together. Write a question once, send it to the AIs you choose, and read or compare the answers in one window. It uses the sessions you are already signed in to in Firefox: no API keys, and no passwords or cookies are read.
+AI HIVE is a native Linux desktop app that brings your open AI tabs together: ChatGPT, Claude, Gemini, Perplexity, DeepSeek, Grok, Copilot, Mistral, Qwen, Kimi, Z.ai and Meta AI. Write a question once, send it to the AIs you choose, and read or compare the answers in one window. It uses the sessions you are already signed in to in Firefox: no API keys, and no passwords or cookies are read.
 
 Three parts work together:
 
@@ -46,7 +46,8 @@ Firefox removes temporary add-ons when it closes, so repeat steps 1 and 2 after 
 - **Karşılaştır** shows the answers side by side and can ask one AI for a joint evaluation.
 - **Düzenle** gives a session a name and a role. The role is added to the start of each message.
 - When two or more AIs answer a question, each one is then sent the others' answers and can revise its own. This uses one extra message per account and round. Turn it off with **AI'lar birbirinin yanıtını görsün** under the message box, or choose 1 to 5 rounds in **Ayarlar**.
-- **Proje** lets two AIs build something together. Describe the project and choose one AI for ideas and review and another for code. The first splits the work into sections and writes the task, the second writes the code, the code goes back for review, and the two continue until every section is approved. Each step uses one message in that account. The project pauses at the message limit, after 3 rejected fixes in one section, or when an AI does not answer; **Devam et** resumes it. **Dışa aktar** on that page saves the whole project. The app does not write or run the code files itself.
+- **Proje** lets a team of AIs build something together. Describe the project and give each AI one or more roles: idea, design or code. Every role can have several AIs. The first idea AI leads: it splits the work into sections, gives each coder a part and decides in every review. The other idea AIs add ideas at the start and comment on each section. Designers write a design for each section before the coders start. The project continues by itself until every section is approved.
+- Each step of a project uses one message in the account of every AI that takes part in it. The project pauses at the message limit, after 3 rejected fixes in one section, or when an AI does not answer. **Devam et** resumes it and **Yanıt vermeyeni atla** goes on without the silent AI. **Dışa aktar** on that page saves the whole project. The app does not write or run the code files itself.
 - Messages that you send on an AI's own page while the connector is active also appear in the app. Older conversations that you only open do not.
 - `bash ~/.local/share/ai-hive/start-web.sh` opens an optional browser dashboard.
 
@@ -61,7 +62,7 @@ Firefox removes temporary add-ons when it closes, so repeat steps 1 and 2 after 
 
 ## Limits
 
-- The connector depends on the structure of each AI's page. If a site changes, the app reports the message as failed instead of pretending that it was sent. The selectors are in one table at the top of `firefox/content.js`.
+- The connector depends on the structure of each AI's page. If a site changes, the app reports the message as failed instead of pretending that it was sent. The selectors are in one table at the top of `firefox/content.js`. Sites that are not in the table (DeepSeek, Grok, Copilot, Mistral, Qwen, Kimi, Z.ai and Meta AI) are read by the shape of the page.
 - Automating these sites can be restricted by their terms of use. Check the terms for your accounts.
 - The bridge accepts only local programs and connectors with the token, and rejects web pages. It does not protect against a malicious program that already runs as your user.
 
