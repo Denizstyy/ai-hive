@@ -93,6 +93,20 @@ class SendingTests(BridgeCase):
         self.assertFalse(agents["old"]["online"] or agents["login"]["online"])
         self.assertEqual(self.status()["history"], [])
 
+    def test_connector_is_visible_without_tabs(self):
+        self.assertFalse(self.status()["extension"]["online"])
+        self.post("/api/hello", {"version": "2.0.1"})
+        extension = self.status()["extension"]
+        self.assertEqual((extension["online"], extension["version"]), (True, "2.0.1"))
+        self.hub.extension["last_seen"] -= 60
+        self.assertFalse(self.status()["extension"]["online"])
+
+    def test_page_structure_is_logged_once(self):
+        with self.assertLogs("ai-hive.bridge", "INFO") as logs:
+            for _ in range(3):
+                self.register("a", "Gemini", ready=False, detail="yok", page="kutu: textarea")
+        self.assertEqual(sum("textarea" in line for line in logs.output), 1)
+
     def test_closed_tab_is_disconnected_at_once(self):
         self.register("a", "Claude")
         self.post("/api/unregister", {"id": "a"})

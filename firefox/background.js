@@ -5,6 +5,7 @@
 
 const BRIDGE = "http://127.0.0.1:8765";
 const ALLOWED = new Set(["/api/register", "/api/response", "/api/poll", "/api/delivery"]);
+const HELLO_MS = 5000;
 const ports = new Map();
 let token = null;
 let tokenPromise = null;
@@ -113,4 +114,9 @@ setInterval(() => {
   for (const port of ports.keys()) port.postMessage({ type: "tick" });
 }, 1000);
 
-showState("", "AI sekmesi bekleniyor");
+// Lets the app show that the connector is installed before any AI tab is open.
+const hello = () => call("/api/hello", { version: browser.runtime.getManifest().version }).catch(() => {});
+setInterval(hello, HELLO_MS);
+
+showState("", "AI HIVE uygulaması aranıyor");
+hello();

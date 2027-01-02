@@ -74,6 +74,7 @@ class Hub:
         self.paired = []
         self.denied = {}
         self.token = secrets.token_urlsafe(32)
+        self.extension = {"version": "", "last_seen": 0}
         self.round_robin = 0
         self.raise_seq = 0
         self.rev = int(time.time() * 1000)   # never repeats after a restart
@@ -186,6 +187,15 @@ class Hub:
                 "extension_version": agent["version"],
                 "label": self._label(aid), "role": self._profile(aid).get("role", "Genel")}
 
+    def hello(self, data):
+        """The connector is installed and running, with or without AI tabs."""
+        with self.lock:
+            version = clean_text(data.get("version"), 20)
+            if time.time() - self.extension["last_seen"] > DISCONNECTED_SECONDS:
+                log.info("connector %s is running", version)
+            self.extension = {"version": version, "last_seen": time.time()}
+        return {"ok": True}
+
     def register(self, data):
         aid = clean_text(data.get("id"), 100) or new_id()
         site = clean_text(data.get("site"), 80) or "AI"
@@ -205,6 +215,11 @@ class Hub:
                          activity="generating" if data.get("activity") == "generating" else "idle",
                          detail=clean_text(data.get("detail"), 200),
                          version=clean_text(data.get("version"), 20))
+            page = clean_text(data.get("page"), 600).replace("\n", " ")
+            report = ("ready" if agent["ready"] else "not ready: " + agent["detail"].replace("\n", " "), page)
+            if page and agent.get("report") != report:
+                agent["report"] = report
+                log.info("%s %s (%s)", site, *report)
             self.queues.setdefault(aid, deque())
         return {"id": aid}
 
@@ -213,6 +228,7 @@ class Hub:
             agent = self.agents.get(clean_text(data.get("id"), 100))
             if agent:
                 agent["gone"] = True
+                log.info("session closed: %s", agent["site"])
                 agent["last_seen"] = time.time()
         return {"ok": True}
 
@@ -564,6 +580,8 @@ class Hub:
             self.pairing = {o: t for o, t in self.pairing.items() if now - t < 20}
             result = {"version": VERSION, "pid": os.getpid(), "rev": self.rev,
                       "raise_seq": self.raise_seq,
+                      "extension": {**self.extension, "online":
+                                    now - self.extension["last_seen"] < DISCONNECTED_SECONDS},
                       "agents": [self._describe(aid) for aid in self.agents],
                       "settings": self._public_settings(),
                       "active_turns": dict(self.turn_counts),
@@ -582,7 +600,7 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ""
     timeout = 20
 
-    EXTENSION_POST = {"/api/register": "register", "/api/unregister": "unregister",
+    EXTENSION_POST = {"/api/hello": "hello", "/api/register": "register", "/api/unregister": "unregister",
                       "/api/response": "response", "/api/delivery": "delivery",
                       "/api/agent/profile": "set_profile"}
     LOCAL_POST = {**EXTENSION_POST, "/api/broadcast": "broadcast", "/api/evaluate": "evaluate",

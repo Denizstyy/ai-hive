@@ -499,6 +499,9 @@ class HiveApp:
     def _chosen(self):
         return [agent for agent in self.agents if agent["site"] not in self.deselected]
 
+    def _extension_online(self):
+        return bool(self.status and self.status.get("extension", {}).get("online"))
+
     def _render_agents(self):
         order = list(SITES)
         rows = []
@@ -506,7 +509,7 @@ class HiveApp:
             sessions = [a for a in self.agents if a["site"] == site and a["status"] != "disconnected"]
             rows += [(site, agent) for agent in sessions] or [(site, None)]
         signature = [(site, agent and (agent["id"], agent["label"], agent["role"], agent_status(agent)),
-                      site in self.deselected) for site, agent in rows]
+                      site in self.deselected) for site, agent in rows] + [self._extension_online()]
         ready = [a for a in self._chosen() if a["online"]]
         names = ", ".join(a["label"] for a in ready)
         self.target_info.config(text=f"Gönderilecek: {names}" if ready else "Seçili ve bağlı AI yok",
@@ -521,7 +524,9 @@ class HiveApp:
         connected = sum(1 for _, agent in rows if agent and agent["online"])
         self.agent_hint.config(text=(
             "Mesajın işaretli AI'lara gider. Sekmeleri Firefox'ta açık tut." if connected else
-            "Henüz bağlı AI yok. Önce eklentiyi yükle, sonra AI sitesini Firefox'ta açıp oturum aç."))
+            "Açık AI sekmesi hazır değil. Nedeni adının altında yazıyor." if any(agent for _, agent in rows) else
+            "Eklenti yüklü. Şimdi bir AI sitesini Firefox'ta aç ve oturum aç." if self._extension_online() else
+            "Eklenti bulunamadı. Önce eklentiyi yükle, sonra AI sitesini Firefox'ta açıp oturum aç."))
 
     def _agent_row(self, site, agent):
         row = tk.Frame(self.agent_list, bg=PANEL)
@@ -687,10 +692,13 @@ class HiveApp:
         self.stop_button.config(state="normal" if busy or relaying else "disabled")
 
         online = sum(1 for a in self.agents if a["online"])
-        versions = sorted({a["extension_version"] or "1.x" for a in self.agents if a["status"] != "disconnected"})
+        versions = {a["extension_version"] or "1.x" for a in self.agents if a["status"] != "disconnected"}
+        if self._extension_online():
+            versions.add(self.status["extension"]["version"])
+        versions = sorted(versions)
         lines = [f"Adres: {HOST}:{PORT}",
                  f"Bridge: {self.status['version']} (PID {self.pid})" if self.status else "Bridge: kapalı",
-                 "Eklenti: " + (", ".join(versions) if versions else "bağlı sekme yok"),
+                 "Eklenti: " + (", ".join(versions) + " bağlı" if versions else "bulunamadı"),
                  f"Hazır AI sekmesi: {online}"]
         if self.status and not self.status["settings"]["enabled"]:
             lines.append("Mesaj gönderimi Ayarlar'dan kapatılmış")

@@ -66,9 +66,53 @@
     }
     return null;
   };
-  const composer = () => first(PAGE.composer, element => !element.disabled);
-  const sendButton = () => first(PAGE.send, button =>
-    !button.disabled && button.getAttribute("aria-disabled") !== "true");
+  const usable = button => !button.disabled && button.getAttribute("aria-disabled") !== "true";
+
+  // Sites rename their elements often. When no known selector matches, take the
+  // lowest large text box on the page, which is where a chat box sits.
+  function editables() {
+    return [...document.querySelectorAll('textarea, [contenteditable]:not([contenteditable="false"])')]
+      .filter(element => element.tagName === "TEXTAREA" || element.isContentEditable)
+      .filter(element => !element.parentElement?.closest('[contenteditable]:not([contenteditable="false"])'));
+  }
+  function guessComposer() {
+    return editables()
+      .filter(element => visible(element) && !element.disabled && !element.readOnly && element.offsetWidth >= 200)
+      .sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom)[0] || null;
+  }
+  const composer = () => first(PAGE.composer, element => !element.disabled) || guessComposer();
+
+  const SEND_LABEL = /^(send|submit|gönder|mesaj[ıi]? gönder|ask|sor)\b/i;
+  function guessSendButton() {
+    let area = composer();
+    for (let level = 0; area && level < 6; level++) {
+      area = area.parentElement;
+      for (const button of area?.querySelectorAll("button") || []) {
+        const label = button.getAttribute("aria-label") || button.title || button.innerText || "";
+        if (visible(button) && usable(button) && SEND_LABEL.test(label.trim())) return button;
+      }
+    }
+    return null;
+  }
+  const sendButton = () => first(PAGE.send, usable) || guessSendButton();
+
+  const LOGIN_LABEL = /^(log in|login|sign in|oturum aç|oturum açın|giriş yap|giriş)$/i;
+  const signedOut = () => [...document.querySelectorAll("a, button")]
+    .some(element => LOGIN_LABEL.test((element.innerText || "").trim()) && visible(element));
+
+  // Names and counts of page elements only, never their text: enough to repair
+  // the table above from bridge.log after a site has changed.
+  function describePage() {
+    const name = element => [element.tagName.toLowerCase(), element.id && "#" + element.id,
+      element.dataset.testid && `[testid=${element.dataset.testid}]`,
+      element.getAttribute("role") && `[role=${element.getAttribute("role")}]`,
+      ...[...element.classList].slice(0, 3).map(value => "." + value),
+      visible(element) ? "" : "(gizli)"].filter(Boolean).join("");
+    return [`kutu: ${editables().slice(0, 5).map(name).join(" ") || "yok"}`,
+      `bilinen kutu: ${first(PAGE.composer) ? "var" : "yok"}`, `gönder: ${sendButton() ? "var" : "yok"}`,
+      `soru: ${users().length}`, `yanıt: ${answers().length}`, `giriş düğmesi: ${signedOut() ? "var" : "yok"}`
+    ].join(", ");
+  }
   const generating = () => first(PAGE.stop) !== null;
   const isField = element => "value" in element && element.tagName === "TEXTAREA";
   const draft = element => (isField(element) ? element.value : element.innerText) || "";
@@ -91,7 +135,10 @@
   function readiness() {
     if (!navigator.onLine) return [false, "İnternet bağlantısı yok"];
     const element = composer();
-    if (!element) return [false, "Sohbet kutusu bulunamadı; oturum açman gerekebilir"];
+    if (!element) {
+      return [false, signedOut() ? "Oturum kapalı; Firefox'ta bu siteye giriş yap"
+        : "Mesaj kutusu bulunamadı; sayfayı yenile"];
+    }
     if (!job && draft(element).trim()) return [true, "Sohbet kutusunda gönderilmemiş bir taslak var"];
     return [true, ""];
   }
@@ -102,7 +149,7 @@
     const summary = [ready, detail, activity].join("|");
     if (!fresh && summary === lastReported && Date.now() - lastReport < 4000) return ready;
     await request("/api/register", {
-      id, site, ready, detail, activity, fresh, version: browser.runtime.getManifest().version
+      id, site, ready, detail, activity, fresh, page: describePage(), version: browser.runtime.getManifest().version
     });
     fresh = false;
     lastReported = summary;
