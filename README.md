@@ -1,4 +1,4 @@
-# AI HIVE 2.0.2
+# AI HIVE 2.1.0
 
 AI HIVE is a native Linux desktop app that brings your open ChatGPT, Claude, Gemini and Perplexity tabs together. Write a question once, send it to the AIs you choose, and read or compare the answers in one window. It uses the sessions you are already signed in to in Firefox: no API keys, and no passwords or cookies are read.
 
@@ -45,7 +45,7 @@ Firefox removes temporary add-ons when it closes, so repeat steps 1 and 2 after 
 - Tick the AIs on the left. A message goes only to ticked AIs that are really connected. `@claude` in a message sends it to that AI alone.
 - **Karşılaştır** shows the answers side by side and can ask one AI for a joint evaluation.
 - **Düzenle** gives a session a name and a role. The role is added to the start of each message.
-- Passing answers on between AIs is off by default, because it uses up the message limits of your accounts. Turn it on in **Ayarlar**.
+- When two or more AIs answer a question, each one is then sent the others' answers and can revise its own. This uses one extra message per account and round. Turn it off with **AI'lar birbirinin yanıtını görsün** under the message box, or choose 1 to 5 rounds in **Ayarlar**.
 - Messages that you send on an AI's own page while the connector is active also appear in the app. Older conversations that you only open do not.
 - `bash ~/.local/share/ai-hive/start-web.sh` opens an optional browser dashboard.
 
